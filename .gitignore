@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.pyc
+
+# Windows
+desktop.ini
+Thumbs.db
+
+# IDE
+.vscode/
