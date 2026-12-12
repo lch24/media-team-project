@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "created": "2026-12-10 17:27:07",
+  "cx": 780.0,
+  "cy": 380.0,
+  "H": 360.0,
+  "z_ref": 121.6,
+  "homography": [
+    [
+      -0.06454682512040343,
+      -0.16367472265644042,
+      282.969729588165
+    ],
+    [
+      -0.19087122215778676,
+      0.11065095649104867,
+      -105.5471477626732
+    ],
+    [
+      0.00023494557199109684,
+      1.3054020219052962e-06,
+      1.0
+    ]
+  ],
+  "image_width": 1280,
+  "image_height": 720,
+  "points_count": 10,
+  "inliers_count": 10,
+  "outlier_indices": [],
+  "residual_mean_mm": 0.3884372093155003,
+  "residual_max_mm": 1.0448917881545925,
+  "loo_mean_mm": 0.6417284910228497,
+  "loo_max_mm": 1.2379093006769004,
+  "camera_index": 1,
+  "orientation": [
+    176.99,
+    -0.05,
+    -94.02
+  ],
+  "marker": {
+    "mode": "led",
+    "min_area": 2500
+  },
+  "source_points": "c:\\Users\\lenovo\\OneDrive\\桌面\\媒认\\team\\control\\data\\dual_points.json",
+  "notes": "fast 11-point dual calibration"
+}

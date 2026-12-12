@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "created": "2026-12-10 14:43:10",
+  "cx": 525.0,
+  "cy": 420.0,
+  "H": 266.2,
+  "z_ref": 78.30000000000001,
+  "homography": [
+    [
+      0.09842840610589329,
+      -0.262471879541827,
+      345.85318630383125
+    ],
+    [
+      -0.43689221223164526,
+      0.17030448950346194,
+      -84.68969204725735
+    ],
+    [
+      0.0013933305054982905,
+      -2.68216078378711e-05,
+      1.0
+    ]
+  ],
+  "image_width": 1280,
+  "image_height": 720,
+  "points_count": 12,
+  "inliers_count": 11,
+  "outlier_indices": [
+    6
+  ],
+  "residual_mean_mm": 0.535705958055593,
+  "residual_max_mm": 1.410008174904338,
+  "loo_mean_mm": 1.101834979730457,
+  "loo_max_mm": 3.3106810089379395,
+  "camera_index": 1,
+  "slot": "cam1",
+  "orientation": [
+    177.75,
+    -5.06,
+    -97.44
+  ],
+  "marker": {
+    "mode": "led",
+    "aruco_id": null,
+    "min_area": 2500
+  },
+  "source_points": "C:\\Users\\lenovo\\OneDrive\\桌面\\媒认\\team\\control\\data\\dual_points.json",
+  "notes": "dual-camera ray model; two rays intersect to 3D"
+}
