@@ -1,22 +1,14 @@
-# CLIP 物块语义匹配
+# 机械臂控制程序如何调用 CLIP
 
-本目录独立于 `vision` 和 `control`。团队成员只需把 `clip_match` 目录放到仓库根目录，现有模块无需改动。以下命令均在仓库根目录执行。
+**CLIP 负责选点，控制程序负责定位和运动。** [click_hover.py](../control/click_hover.py) 目前靠鼠标选点。控制同学按下面三步接入后，操作员就可以输入“请抓取黄色的猫”，核对两幅画面上的十字，再按 Enter 确认。操作员不需要单独启动 CLIP。
 
-## 本机运行（PowerShell）
+## 1. 控制程序启动时加载一次模型
 
-```powershell
-$py = '..\.runtime\venv\Scripts\python.exe'
-& $py -m clip_match --image pictures/pic1_A.jpg --view A --text '请抓取黄色的猫'
-& $py -m clip_match --image pictures/pic3_B.jpg --view B --text 'a photo of a brown shoe'
-& $py -m unittest -v clip_match.test_matcher
-& $py -m clip_match.evaluate --pdf ../Project_team.pdf
-```
+控制同学在仓库根目录用控制程序的 Python 环境执行 `python -m pip install -r clip_match/requirements.txt`。如果从 `control` 目录启动脚本，请先在该目录的 PowerShell 中执行 `$env:PYTHONPATH = "$(Resolve-Path ..);$env:PYTHONPATH"`，让 Python 找到 `clip_match` 和 `vision`。
 
-本机虚拟环境复用了已有 PyTorch。其他电脑请在自己的 Python 环境中执行 `python -m pip install -r clip_match/requirements.txt`，并把命令中的 `& $py` 替换为 `python`。只有复测课件示例需要额外安装 `PyMuPDF`；省略 `--pdf` 时评测脚本只处理仓库照片。`--baseline` 可复测单模板对照，`--out` 可指定新的 JSON 输出路径。
+首次加载时，模块会下载约 338 MiB 的预训练权重，无需训练。离线时可用环境变量 `CLIP_WEIGHTS` 指定已下载的 `ViT-B-32.pt`。
 
-OpenCLIP 使用 OpenAI ViT-B/32 预训练权重。默认路径为仓库上一级的 `.runtime/ViT-B-32.pt`，本机已下载。其他电脑缺少默认文件时，模块首次推理会下载约 338 MiB 并核验 SHA-256。离线环境可用 `--weights` 或 `CLIP_WEIGHTS` 指定同一份权重。模块默认优先使用 CUDA，也支持 `--device cpu`。
-
-## 内存接口
+控制同学把以下代码放在 `main()` 内、打开相机之前。下例假定 `cam0` 对应 A，`cam1` 对应 B。如果现场对应关系相反，控制同学只需把 `views` 改成 `('B', 'A')`。
 
 ```python
 from clip_match import ClipMatcher
@@ -24,23 +16,52 @@ from vision.blocks import detect, load_profile
 
 matcher = ClipMatcher()
 matcher.warmup()
-profile = load_profile('A')
+views = ('A', 'B')
+profiles = {v: load_profile(v) for v in views}
 
-def select_target(frame_bgr, frame_id, instruction):
-    candidates = detect(frame_bgr, profile, camera_id='A', frame_id=frame_id)
+
+def select_point(frame, view, frame_id, instruction):
+    candidates = detect(frame, profiles[view], camera_id=view, frame_id=frame_id)
     return matcher.match(candidates, instruction)
+
+
+instruction = input('要抓取什么物块？').strip()
+pending = bool(instruction)
+frame_id = 0
 ```
 
-调用方应复用同一实例，以便复用模型和最近 128 个文本向量。同一帧多条指令可用 `matcher.match_many(candidates, instructions)`。每个候选包含 `id`、`center_px` 和 RGB PIL `crop`。模块会检查候选 ID 是否重复、相机与帧号是否一致。A、B 两路编号互相独立，调用方不能仅凭编号确认两路目标一致。
+如果上游程序已提供指令，控制程序直接用指令文本替换 `input(...)`。如果视觉程序已提供对应相机当前帧的完整候选列表，控制程序直接调用 `matcher.match(candidates, instruction)`，无需重复检测。
 
-模块也能读取 `vision.demo` 导出的目录：`python -m clip_match --packet D:\frames\frame_000001_example --text 'red apple'`。本机 OpenCV 在中文绝对路径下写入预览图可能失败，导出端可指定英文目录，例如 `--out D:\frames`。内存接口不依赖预览图。
+## 2. 控制程序收到指令后，用两路原图选点
 
-## 返回值与边界
+控制同学把以下代码放在预览循环内，紧接 `cap0.read()` 和 `cap1.read()`，放在程序填充黑图、画十字或写字之前。`pending` 让程序每条指令只匹配一次。
 
-- 只有 `matched=true` 时，调用方才能使用 `target_id` 和原图像素坐标 `center_px`。拒识时两者均为 `None`。`ranking` 仅供调试，不是备用目标。
-- `score` 是图文余弦相似度，不是概率，也不是检测器的边缘分数。`margin` 是前两名分差；单候选仍须达到最低分。没有推理时 `score=None`。
-- `reason` 给出 `matched`、`low_score`、`ambiguous`、`color_conflict`、`no_candidates`、`unsafe_prompt`、`invalid_prompt` 或 `unsupported_prompt`。无效坐标、重复编号或混帧会抛出异常，调用方应停止使用该批数据。
-- `config.json` 定义模板、同义词、中文词表、色组、旋转角度与阈值。模块对英文名词短语开放，不要求候选类别预先出现在词表中。中文只支持词表和常见指令句式，未知中文不会被猜译。模块不支持复杂否定、空间推理或多目标任务。
-- 文本规则会拒绝 `human`、`person` 等指令。规则无法判断镜头前是否有人，也不具备硬件安全保护能力。本模块不调用机械臂。
+```python
+if not ok0 or not ok1 or frame0 is None or frame1 is None:
+    points[0] = points[1] = None
+    pending = False
+elif pending:
+    pending = False
+    points[0] = points[1] = None
+    frame_id += 1
+    try:
+        r0 = select_point(frame0, views[0], frame_id, instruction)
+        r1 = select_point(frame1, views[1], frame_id, instruction)
+        if r0['matched'] and r1['matched']:
+            points[0], points[1] = r0['center_px'], r1['center_px']
+        else:
+            print('未选中目标，请重选：', r0['reason'], r1['reason'])
+    except Exception as exc:
+        print('本次选点失败：', exc)
+```
 
-评测口径及局限见 [评测报告](REPORT.md)。
+控制程序沿用原来的 `cv2.drawMarker` 显示两个点。控制同学还需要在原来的 `if key == ord('r'):` 分支中，在清空两个点后加上 `pending = bool(instruction)`，让程序在下一轮用新画面重试。上游发来新指令时，程序也要清空旧点并重新设置 `pending`。
+
+## 3. 操作员确认后，控制程序再定位
+
+- **Enter 确认：** 操作员先确认两个十字都落在指令所指的同一物块顶面中心，且现场没有移动。按下 Enter 后，原程序会把两个点交给 `triangulate(model0, p0, model1, p1)`，随后可能驱动机械臂移动到悬停位置。
+- **r 重选，Esc 取消：** 如果任一路失败、标记不对、相机或物块发生移动，操作员应重选或取消。控制程序不得沿用旧坐标。
+
+**两路匹配成功不代表两路选中了同一个物块。** CLIP 不检查双目一致性，两路的 `target_id` 不能用来判定同一物块。`center_px` 是原图中的 `(x, y)` 像素坐标，不能直接当作机械臂坐标。相同的 `frame_id` 只是采集编号，不能保证相机同步。
+
+模块支持的中文词汇和匹配阈值见[配置文件](config.json)，识别能力和限制见[评测报告](REPORT.md)。
