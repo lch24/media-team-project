@@ -1,0 +1,4 @@
+open_clip_torch==3.3.0
+numpy
+Pillow
+opencv-python

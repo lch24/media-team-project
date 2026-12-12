@@ -1,0 +1,3838 @@
+{
+  "baseline": false,
+  "device": "cuda",
+  "summary": {
+    "dev/positive": {
+      "n": 20,
+      "correct": 20,
+      "top1": 20,
+      "rejected": 0
+    },
+    "dev/absent": {
+      "n": 18,
+      "correct": 18
+    },
+    "dev/attribute": {
+      "n": 10,
+      "correct": 10
+    },
+    "dev/ambiguous": {
+      "n": 2,
+      "correct": 2
+    },
+    "occlusion/positive": {
+      "n": 16,
+      "correct": 15,
+      "top1": 15,
+      "rejected": 1
+    },
+    "occlusion/absent": {
+      "n": 18,
+      "correct": 18
+    },
+    "occlusion/attribute": {
+      "n": 4,
+      "correct": 4
+    },
+    "occlusion/missing": {
+      "n": 4,
+      "correct": 4
+    },
+    "slide/positive": {
+      "n": 7,
+      "correct": 5,
+      "top1": 7,
+      "rejected": 2
+    },
+    "slide/ambiguous": {
+      "n": 3,
+      "correct": 3
+    }
+  },
+  "records": [
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "a photo of a yellow cat",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        991,
+        616
+      ],
+      "score": 0.29382047057151794,
+      "margin": 0.01364639401435852,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.29382047057151794
+        },
+        {
+          "id": 4,
+          "score": 0.2801740765571594
+        },
+        {
+          "id": 1,
+          "score": 0.22747226059436798
+        },
+        {
+          "id": 0,
+          "score": 0.19105161726474762
+        },
+        {
+          "id": 3,
+          "score": 0.19051344692707062
+        }
+      ],
+      "alternative_color": "pink",
+      "alternative_score": 0.2890876829624176,
+      "label": "yellow cat",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "dog",
+      "kind": "positive",
+      "expected": 4,
+      "correct": true,
+      "first": 4,
+      "matched": true,
+      "target_id": 4,
+      "center_px": [
+        1171,
+        611
+      ],
+      "score": 0.28741034865379333,
+      "margin": 0.039978787302970886,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 4,
+          "score": 0.28741034865379333
+        },
+        {
+          "id": 2,
+          "score": 0.24743156135082245
+        },
+        {
+          "id": 1,
+          "score": 0.23404759168624878
+        },
+        {
+          "id": 3,
+          "score": 0.22841814160346985
+        },
+        {
+          "id": 0,
+          "score": 0.2166440486907959
+        }
+      ],
+      "label": "dog",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "red apple",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        973,
+        774
+      ],
+      "score": 0.3247870206832886,
+      "margin": 0.0941433310508728,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.3247870206832886
+        },
+        {
+          "id": 2,
+          "score": 0.23064368963241577
+        },
+        {
+          "id": 4,
+          "score": 0.22379407286643982
+        },
+        {
+          "id": 3,
+          "score": 0.20772849023342133
+        },
+        {
+          "id": 0,
+          "score": 0.19075258076190948
+        }
+      ],
+      "alternative_color": "orange",
+      "alternative_score": 0.3065248727798462,
+      "label": "red apple",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "sneaker",
+      "kind": "positive",
+      "expected": 3,
+      "correct": true,
+      "first": 3,
+      "matched": true,
+      "target_id": 3,
+      "center_px": [
+        1136,
+        780
+      ],
+      "score": 0.3030621409416199,
+      "margin": 0.058286577463150024,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.3030621409416199
+        },
+        {
+          "id": 0,
+          "score": 0.24477556347846985
+        },
+        {
+          "id": 4,
+          "score": 0.24310921132564545
+        },
+        {
+          "id": 1,
+          "score": 0.2329731583595276
+        },
+        {
+          "id": 2,
+          "score": 0.2292681336402893
+        }
+      ],
+      "label": "sneaker",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "banana",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24352800846099854,
+      "margin": 0.013966083526611328,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.24352800846099854
+        },
+        {
+          "id": 1,
+          "score": 0.2295619249343872
+        },
+        {
+          "id": 4,
+          "score": 0.21327899396419525
+        },
+        {
+          "id": 0,
+          "score": 0.2097737044095993
+        },
+        {
+          "id": 2,
+          "score": 0.2096032202243805
+        }
+      ],
+      "label": "banana",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "clock",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24586701393127441,
+      "margin": 0.012217611074447632,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.24586701393127441
+        },
+        {
+          "id": 4,
+          "score": 0.23364940285682678
+        },
+        {
+          "id": 3,
+          "score": 0.2319231778383255
+        },
+        {
+          "id": 2,
+          "score": 0.22349727153778076
+        },
+        {
+          "id": 1,
+          "score": 0.2203793078660965
+        }
+      ],
+      "label": "clock",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "hamburger",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2691875398159027,
+      "margin": 0.03243301808834076,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2691875398159027
+        },
+        {
+          "id": 2,
+          "score": 0.23675452172756195
+        },
+        {
+          "id": 4,
+          "score": 0.23169049620628357
+        },
+        {
+          "id": 3,
+          "score": 0.22391341626644135
+        },
+        {
+          "id": 0,
+          "score": 0.22193561494350433
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "black cat",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.23574721813201904,
+      "margin": 0.027831420302391052,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.23574721813201904
+        },
+        {
+          "id": 4,
+          "score": 0.207915797829628
+        },
+        {
+          "id": 3,
+          "score": 0.20725372433662415
+        },
+        {
+          "id": 0,
+          "score": 0.190412238240242
+        },
+        {
+          "id": 1,
+          "score": 0.18959027528762817
+        }
+      ],
+      "label": "black cat",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_A",
+      "query": "green apple",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2836495041847229,
+      "margin": 0.054789721965789795,
+      "reason": "color_conflict",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2836495041847229
+        },
+        {
+          "id": 3,
+          "score": 0.2288597822189331
+        },
+        {
+          "id": 2,
+          "score": 0.20824933052062988
+        },
+        {
+          "id": 4,
+          "score": 0.20589515566825867
+        },
+        {
+          "id": 0,
+          "score": 0.1969991773366928
+        }
+      ],
+      "alternative_color": "red",
+      "alternative_score": 0.3247870206832886,
+      "label": "green apple",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "a photo of a yellow cat",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        758,
+        702
+      ],
+      "score": 0.3042082190513611,
+      "margin": 0.06999877095222473,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.3042082190513611
+        },
+        {
+          "id": 4,
+          "score": 0.23420944809913635
+        },
+        {
+          "id": 1,
+          "score": 0.2212982177734375
+        },
+        {
+          "id": 0,
+          "score": 0.1947324424982071
+        },
+        {
+          "id": 3,
+          "score": 0.16519573330879211
+        }
+      ],
+      "alternative_color": "brown",
+      "alternative_score": 0.307627409696579,
+      "label": "yellow cat",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "dog",
+      "kind": "positive",
+      "expected": 4,
+      "correct": true,
+      "first": 4,
+      "matched": true,
+      "target_id": 4,
+      "center_px": [
+        950,
+        702
+      ],
+      "score": 0.292717844247818,
+      "margin": 0.03514230251312256,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 4,
+          "score": 0.292717844247818
+        },
+        {
+          "id": 2,
+          "score": 0.25757554173469543
+        },
+        {
+          "id": 1,
+          "score": 0.22523552179336548
+        },
+        {
+          "id": 0,
+          "score": 0.22071149945259094
+        },
+        {
+          "id": 3,
+          "score": 0.2088213562965393
+        }
+      ],
+      "label": "dog",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "red apple",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        751,
+        875
+      ],
+      "score": 0.3353997766971588,
+      "margin": 0.11463074386119843,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.3353997766971588
+        },
+        {
+          "id": 2,
+          "score": 0.2207690328359604
+        },
+        {
+          "id": 4,
+          "score": 0.21143129467964172
+        },
+        {
+          "id": 3,
+          "score": 0.20875348150730133
+        },
+        {
+          "id": 0,
+          "score": 0.1922527402639389
+        }
+      ],
+      "alternative_color": "orange",
+      "alternative_score": 0.31803423166275024,
+      "label": "red apple",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "sneaker",
+      "kind": "positive",
+      "expected": 3,
+      "correct": true,
+      "first": 3,
+      "matched": true,
+      "target_id": 3,
+      "center_px": [
+        924,
+        888
+      ],
+      "score": 0.35265713930130005,
+      "margin": 0.09712591767311096,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.35265713930130005
+        },
+        {
+          "id": 0,
+          "score": 0.2555312216281891
+        },
+        {
+          "id": 2,
+          "score": 0.22984786331653595
+        },
+        {
+          "id": 1,
+          "score": 0.22758717834949493
+        },
+        {
+          "id": 4,
+          "score": 0.22674739360809326
+        }
+      ],
+      "label": "sneaker",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "banana",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.22898928821086884,
+      "margin": 0.013818800449371338,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.22898928821086884
+        },
+        {
+          "id": 3,
+          "score": 0.2151704877614975
+        },
+        {
+          "id": 0,
+          "score": 0.20360726118087769
+        },
+        {
+          "id": 4,
+          "score": 0.20151211321353912
+        },
+        {
+          "id": 2,
+          "score": 0.20060768723487854
+        }
+      ],
+      "label": "banana",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "clock",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24457746744155884,
+      "margin": 0.005192399024963379,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.24457746744155884
+        },
+        {
+          "id": 0,
+          "score": 0.23938506841659546
+        },
+        {
+          "id": 1,
+          "score": 0.23625986278057098
+        },
+        {
+          "id": 4,
+          "score": 0.227310910820961
+        },
+        {
+          "id": 3,
+          "score": 0.22009196877479553
+        }
+      ],
+      "label": "clock",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "hamburger",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2742377519607544,
+      "margin": 0.03916272521018982,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2742377519607544
+        },
+        {
+          "id": 2,
+          "score": 0.23507502675056458
+        },
+        {
+          "id": 4,
+          "score": 0.22823651134967804
+        },
+        {
+          "id": 3,
+          "score": 0.2151673138141632
+        },
+        {
+          "id": 0,
+          "score": 0.21159616112709045
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "black cat",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2573654055595398,
+      "margin": 0.05024050176143646,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.2573654055595398
+        },
+        {
+          "id": 0,
+          "score": 0.20712490379810333
+        },
+        {
+          "id": 3,
+          "score": 0.19581535458564758
+        },
+        {
+          "id": 1,
+          "score": 0.1832219660282135
+        },
+        {
+          "id": 4,
+          "score": 0.18112124502658844
+        }
+      ],
+      "label": "black cat",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic1_B",
+      "query": "green apple",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2908436059951782,
+      "margin": 0.039612144231796265,
+      "reason": "color_conflict",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2908436059951782
+        },
+        {
+          "id": 3,
+          "score": 0.25123146176338196
+        },
+        {
+          "id": 2,
+          "score": 0.21041026711463928
+        },
+        {
+          "id": 0,
+          "score": 0.20276357233524323
+        },
+        {
+          "id": 4,
+          "score": 0.19616813957691193
+        }
+      ],
+      "alternative_color": "red",
+      "alternative_score": 0.3353997766971588,
+      "label": "green apple",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_A",
+      "query": "sports shoe",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        936,
+        777
+      ],
+      "score": 0.3121124505996704,
+      "margin": 0.06330610811710358,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.3121124505996704
+        },
+        {
+          "id": 0,
+          "score": 0.24880634248256683
+        },
+        {
+          "id": 3,
+          "score": 0.2480996549129486
+        },
+        {
+          "id": 2,
+          "score": 0.23820042610168457
+        }
+      ],
+      "label": "sneaker",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_A",
+      "query": "red apple",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        1101,
+        506
+      ],
+      "score": 0.3272503912448883,
+      "margin": 0.061032772064208984,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.3272503912448883
+        },
+        {
+          "id": 3,
+          "score": 0.2662176191806793
+        },
+        {
+          "id": 1,
+          "score": 0.2130490392446518
+        },
+        {
+          "id": 0,
+          "score": 0.19784162938594818
+        }
+      ],
+      "alternative_color": "orange",
+      "alternative_score": 0.31311970949172974,
+      "label": "red apple",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_A",
+      "query": "hamburger",
+      "kind": "positive",
+      "expected": 3,
+      "correct": true,
+      "first": 3,
+      "matched": true,
+      "target_id": 3,
+      "center_px": [
+        1171,
+        692
+      ],
+      "score": 0.31777316331863403,
+      "margin": 0.04814881086349487,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.31777316331863403
+        },
+        {
+          "id": 2,
+          "score": 0.26962435245513916
+        },
+        {
+          "id": 1,
+          "score": 0.23415811359882355
+        },
+        {
+          "id": 0,
+          "score": 0.21961751580238342
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_A",
+      "query": "cat",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2278371900320053,
+      "margin": 0.0020923614501953125,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.2278371900320053
+        },
+        {
+          "id": 2,
+          "score": 0.22574482858181
+        },
+        {
+          "id": 1,
+          "score": 0.22297176718711853
+        },
+        {
+          "id": 0,
+          "score": 0.20647887885570526
+        }
+      ],
+      "label": "cat",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_A",
+      "query": "camera",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.256732314825058,
+      "margin": 0.016128256916999817,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.256732314825058
+        },
+        {
+          "id": 2,
+          "score": 0.24060405790805817
+        },
+        {
+          "id": 3,
+          "score": 0.23293562233448029
+        },
+        {
+          "id": 1,
+          "score": 0.2213929295539856
+        }
+      ],
+      "label": "camera",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_A",
+      "query": "flower",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24166913330554962,
+      "margin": 0.004560410976409912,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.24166913330554962
+        },
+        {
+          "id": 1,
+          "score": 0.2371087223291397
+        },
+        {
+          "id": 3,
+          "score": 0.22138303518295288
+        },
+        {
+          "id": 0,
+          "score": 0.21826110780239105
+        }
+      ],
+      "label": "flower",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_A",
+      "query": "green apple",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.29720643162727356,
+      "margin": 0.01421666145324707,
+      "reason": "color_conflict",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.29720643162727356
+        },
+        {
+          "id": 3,
+          "score": 0.2829897701740265
+        },
+        {
+          "id": 1,
+          "score": 0.22256293892860413
+        },
+        {
+          "id": 0,
+          "score": 0.203030526638031
+        }
+      ],
+      "alternative_color": "red",
+      "alternative_score": 0.3272503912448883,
+      "label": "green apple",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_A",
+      "query": "red sneaker",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2565937340259552,
+      "margin": 0.01985722780227661,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2565937340259552
+        },
+        {
+          "id": 2,
+          "score": 0.2367365062236786
+        },
+        {
+          "id": 3,
+          "score": 0.21482066810131073
+        },
+        {
+          "id": 0,
+          "score": 0.20381693542003632
+        }
+      ],
+      "label": "red sneaker",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_B",
+      "query": "sports shoe",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        693,
+        876
+      ],
+      "score": 0.35794597864151,
+      "margin": 0.0973958671092987,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.35794597864151
+        },
+        {
+          "id": 0,
+          "score": 0.2605501115322113
+        },
+        {
+          "id": 2,
+          "score": 0.23007918894290924
+        },
+        {
+          "id": 3,
+          "score": 0.2267458736896515
+        }
+      ],
+      "label": "sneaker",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_B",
+      "query": "red apple",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        884,
+        582
+      ],
+      "score": 0.33642449975013733,
+      "margin": 0.09463879466056824,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.33642449975013733
+        },
+        {
+          "id": 3,
+          "score": 0.2417857050895691
+        },
+        {
+          "id": 0,
+          "score": 0.19847074151039124
+        },
+        {
+          "id": 1,
+          "score": 0.19558711349964142
+        }
+      ],
+      "alternative_color": "white",
+      "alternative_score": 0.3255622684955597,
+      "label": "red apple",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_B",
+      "query": "hamburger",
+      "kind": "positive",
+      "expected": 3,
+      "correct": true,
+      "first": 3,
+      "matched": true,
+      "target_id": 3,
+      "center_px": [
+        957,
+        795
+      ],
+      "score": 0.32631155848503113,
+      "margin": 0.06290915608406067,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.32631155848503113
+        },
+        {
+          "id": 2,
+          "score": 0.26340240240097046
+        },
+        {
+          "id": 0,
+          "score": 0.21994584798812866
+        },
+        {
+          "id": 1,
+          "score": 0.21641680598258972
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_B",
+      "query": "cat",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.22218960523605347,
+      "margin": 0.0034645497798919678,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.22218960523605347
+        },
+        {
+          "id": 3,
+          "score": 0.2187250554561615
+        },
+        {
+          "id": 0,
+          "score": 0.2171829491853714
+        },
+        {
+          "id": 1,
+          "score": 0.19673511385917664
+        }
+      ],
+      "label": "cat",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_B",
+      "query": "camera",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.27158239483833313,
+      "margin": 0.03571690618991852,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.27158239483833313
+        },
+        {
+          "id": 2,
+          "score": 0.2358654886484146
+        },
+        {
+          "id": 1,
+          "score": 0.22552160918712616
+        },
+        {
+          "id": 3,
+          "score": 0.2188582718372345
+        }
+      ],
+      "label": "camera",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_B",
+      "query": "flower",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.23352880775928497,
+      "margin": 0.007065877318382263,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.23352880775928497
+        },
+        {
+          "id": 0,
+          "score": 0.2264629304409027
+        },
+        {
+          "id": 1,
+          "score": 0.22597068548202515
+        },
+        {
+          "id": 3,
+          "score": 0.20000731945037842
+        }
+      ],
+      "label": "flower",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_B",
+      "query": "green apple",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2996944189071655,
+      "margin": 0.055857717990875244,
+      "reason": "color_conflict",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.2996944189071655
+        },
+        {
+          "id": 3,
+          "score": 0.24383670091629028
+        },
+        {
+          "id": 1,
+          "score": 0.23642830550670624
+        },
+        {
+          "id": 0,
+          "score": 0.20779858529567719
+        }
+      ],
+      "alternative_color": "red",
+      "alternative_score": 0.33642449975013733,
+      "label": "green apple",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic2_B",
+      "query": "red sneaker",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2778547704219818,
+      "margin": 0.04567734897136688,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2778547704219818
+        },
+        {
+          "id": 2,
+          "score": 0.23217742145061493
+        },
+        {
+          "id": 0,
+          "score": 0.21691438555717468
+        },
+        {
+          "id": 3,
+          "score": 0.20268762111663818
+        }
+      ],
+      "label": "red sneaker",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_A",
+      "query": "brown shoe",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        890,
+        756
+      ],
+      "score": 0.32187891006469727,
+      "margin": 0.030984461307525635,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.32187891006469727
+        },
+        {
+          "id": 2,
+          "score": 0.29089444875717163
+        },
+        {
+          "id": 0,
+          "score": 0.2515762150287628
+        },
+        {
+          "id": 3,
+          "score": 0.23762406408786774
+        }
+      ],
+      "alternative_color": "black",
+      "alternative_score": 0.2856287956237793,
+      "label": "brown shoe",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_A",
+      "query": "blue sneaker",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        1050,
+        614
+      ],
+      "score": 0.31514933705329895,
+      "margin": 0.07463082671165466,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.31514933705329895
+        },
+        {
+          "id": 1,
+          "score": 0.2405185103416443
+        },
+        {
+          "id": 0,
+          "score": 0.2309754490852356
+        },
+        {
+          "id": 3,
+          "score": 0.22152671217918396
+        }
+      ],
+      "alternative_color": "gray",
+      "alternative_score": 0.30753374099731445,
+      "label": "blue sneaker",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_A",
+      "query": "burger",
+      "kind": "positive",
+      "expected": 3,
+      "correct": true,
+      "first": 3,
+      "matched": true,
+      "target_id": 3,
+      "center_px": [
+        1160,
+        802
+      ],
+      "score": 0.3224257230758667,
+      "margin": 0.07051360607147217,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.3224257230758667
+        },
+        {
+          "id": 1,
+          "score": 0.25191211700439453
+        },
+        {
+          "id": 2,
+          "score": 0.23539574444293976
+        },
+        {
+          "id": 0,
+          "score": 0.22520780563354492
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_A",
+      "query": "dog",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.261126309633255,
+      "margin": 0.006412476301193237,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.261126309633255
+        },
+        {
+          "id": 3,
+          "score": 0.25471383333206177
+        },
+        {
+          "id": 2,
+          "score": 0.2382897436618805
+        },
+        {
+          "id": 0,
+          "score": 0.21574667096138
+        }
+      ],
+      "label": "dog",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_A",
+      "query": "apple",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.27467700839042664,
+      "margin": 0.01495271921157837,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.27467700839042664
+        },
+        {
+          "id": 1,
+          "score": 0.25972428917884827
+        },
+        {
+          "id": 2,
+          "score": 0.2460334450006485
+        },
+        {
+          "id": 0,
+          "score": 0.21878471970558167
+        }
+      ],
+      "label": "apple",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_A",
+      "query": "bicycle",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.23497280478477478,
+      "margin": 0.00407777726650238,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.23497280478477478
+        },
+        {
+          "id": 1,
+          "score": 0.2308950275182724
+        },
+        {
+          "id": 0,
+          "score": 0.22868618369102478
+        },
+        {
+          "id": 2,
+          "score": 0.2284715175628662
+        }
+      ],
+      "label": "bicycle",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_A",
+      "query": "shoe",
+      "kind": "ambiguous",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.3063634932041168,
+      "margin": 0.01954197883605957,
+      "reason": "ambiguous",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.3063634932041168
+        },
+        {
+          "id": 1,
+          "score": 0.28682151436805725
+        },
+        {
+          "id": 0,
+          "score": 0.2572648823261261
+        },
+        {
+          "id": 3,
+          "score": 0.2518847584724426
+        }
+      ],
+      "label": "shoe",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_A",
+      "query": "red sneaker",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2586270272731781,
+      "margin": 0.016439810395240784,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.2586270272731781
+        },
+        {
+          "id": 1,
+          "score": 0.24218721687793732
+        },
+        {
+          "id": 3,
+          "score": 0.23715367913246155
+        },
+        {
+          "id": 0,
+          "score": 0.21183407306671143
+        }
+      ],
+      "label": "red sneaker",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_B",
+      "query": "brown shoe",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        648,
+        850
+      ],
+      "score": 0.38066765666007996,
+      "margin": 0.09000459313392639,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.38066765666007996
+        },
+        {
+          "id": 2,
+          "score": 0.29066306352615356
+        },
+        {
+          "id": 0,
+          "score": 0.25822195410728455
+        },
+        {
+          "id": 3,
+          "score": 0.20068734884262085
+        }
+      ],
+      "alternative_color": "black",
+      "alternative_score": 0.33630645275115967,
+      "label": "brown shoe",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_B",
+      "query": "blue sneaker",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        824,
+        708
+      ],
+      "score": 0.33871591091156006,
+      "margin": 0.05972382426261902,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.33871591091156006
+        },
+        {
+          "id": 1,
+          "score": 0.27899208664894104
+        },
+        {
+          "id": 0,
+          "score": 0.24195952713489532
+        },
+        {
+          "id": 3,
+          "score": 0.19107945263385773
+        }
+      ],
+      "alternative_color": "green",
+      "alternative_score": 0.3402104675769806,
+      "label": "blue sneaker",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_B",
+      "query": "burger",
+      "kind": "positive",
+      "expected": 3,
+      "correct": true,
+      "first": 3,
+      "matched": true,
+      "target_id": 3,
+      "center_px": [
+        957,
+        915
+      ],
+      "score": 0.3150370717048645,
+      "margin": 0.06971120834350586,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.3150370717048645
+        },
+        {
+          "id": 1,
+          "score": 0.24532586336135864
+        },
+        {
+          "id": 0,
+          "score": 0.2273339331150055
+        },
+        {
+          "id": 2,
+          "score": 0.20767812430858612
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_B",
+      "query": "dog",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2497655749320984,
+      "margin": 0.0227927565574646,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2497655749320984
+        },
+        {
+          "id": 3,
+          "score": 0.2269728183746338
+        },
+        {
+          "id": 0,
+          "score": 0.22622054815292358
+        },
+        {
+          "id": 2,
+          "score": 0.2138809859752655
+        }
+      ],
+      "label": "dog",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_B",
+      "query": "apple",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2586996257305145,
+      "margin": 0.02183815836906433,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2586996257305145
+        },
+        {
+          "id": 3,
+          "score": 0.2368614673614502
+        },
+        {
+          "id": 2,
+          "score": 0.22608119249343872
+        },
+        {
+          "id": 0,
+          "score": 0.2253287434577942
+        }
+      ],
+      "label": "apple",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_B",
+      "query": "bicycle",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2344590276479721,
+      "margin": 0.00026911497116088867,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2344590276479721
+        },
+        {
+          "id": 2,
+          "score": 0.23418991267681122
+        },
+        {
+          "id": 0,
+          "score": 0.22205716371536255
+        },
+        {
+          "id": 3,
+          "score": 0.1973743736743927
+        }
+      ],
+      "label": "bicycle",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_B",
+      "query": "shoe",
+      "kind": "ambiguous",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.3314421474933624,
+      "margin": 0.01610890030860901,
+      "reason": "ambiguous",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.3314421474933624
+        },
+        {
+          "id": 2,
+          "score": 0.3153332471847534
+        },
+        {
+          "id": 0,
+          "score": 0.25867921113967896
+        },
+        {
+          "id": 3,
+          "score": 0.2240237593650818
+        }
+      ],
+      "label": "shoe",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "dev",
+      "scene": "pic3_B",
+      "query": "red sneaker",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.298489511013031,
+      "margin": 0.04070568084716797,
+      "reason": "color_conflict",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.298489511013031
+        },
+        {
+          "id": 2,
+          "score": 0.25778383016586304
+        },
+        {
+          "id": 0,
+          "score": 0.22170154750347137
+        },
+        {
+          "id": 3,
+          "score": 0.20692050457000732
+        }
+      ],
+      "alternative_color": "black",
+      "alternative_score": 0.31455323100090027,
+      "label": "red sneaker",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_A",
+      "query": "brown shoe",
+      "kind": "positive",
+      "expected": 0,
+      "correct": true,
+      "first": 0,
+      "matched": true,
+      "target_id": 0,
+      "center_px": [
+        916,
+        803
+      ],
+      "score": 0.3192561864852905,
+      "margin": 0.03811177611351013,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.3192561864852905
+        },
+        {
+          "id": 1,
+          "score": 0.2811444103717804
+        },
+        {
+          "id": 3,
+          "score": 0.24580880999565125
+        },
+        {
+          "id": 2,
+          "score": 0.22910211980342865
+        }
+      ],
+      "alternative_color": "black",
+      "alternative_score": 0.28860050439834595,
+      "label": "brown shoe",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_A",
+      "query": "camera",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        1042,
+        766
+      ],
+      "score": 0.3017443120479584,
+      "margin": 0.03407162427902222,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.3017443120479584
+        },
+        {
+          "id": 3,
+          "score": 0.26767268776893616
+        },
+        {
+          "id": 2,
+          "score": 0.25382572412490845
+        },
+        {
+          "id": 0,
+          "score": 0.25073590874671936
+        }
+      ],
+      "label": "camera",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_A",
+      "query": "pink flower",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        1101,
+        604
+      ],
+      "score": 0.28743261098861694,
+      "margin": 0.06406757235527039,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.28743261098861694
+        },
+        {
+          "id": 1,
+          "score": 0.22336503863334656
+        },
+        {
+          "id": 3,
+          "score": 0.2124488353729248
+        },
+        {
+          "id": 0,
+          "score": 0.20658881962299347
+        }
+      ],
+      "alternative_color": "white",
+      "alternative_score": 0.26829108595848083,
+      "label": "pink flower",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_A",
+      "query": "hamburger",
+      "kind": "positive",
+      "expected": 3,
+      "correct": true,
+      "first": 3,
+      "matched": true,
+      "target_id": 3,
+      "center_px": [
+        1169,
+        809
+      ],
+      "score": 0.30849286913871765,
+      "margin": 0.045185238122940063,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.30849286913871765
+        },
+        {
+          "id": 2,
+          "score": 0.2633076310157776
+        },
+        {
+          "id": 0,
+          "score": 0.2616921365261078
+        },
+        {
+          "id": 1,
+          "score": 0.2452733814716339
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_A",
+      "query": "cat",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2524983584880829,
+      "margin": 0.005366280674934387,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.2524983584880829
+        },
+        {
+          "id": 1,
+          "score": 0.2471320778131485
+        },
+        {
+          "id": 0,
+          "score": 0.23863355815410614
+        },
+        {
+          "id": 2,
+          "score": 0.23461538553237915
+        }
+      ],
+      "label": "cat",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_A",
+      "query": "banana",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.27369067072868347,
+      "margin": 0.011828064918518066,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.27369067072868347
+        },
+        {
+          "id": 0,
+          "score": 0.2618626058101654
+        },
+        {
+          "id": 1,
+          "score": 0.2495400458574295
+        },
+        {
+          "id": 2,
+          "score": 0.23974750936031342
+        }
+      ],
+      "label": "banana",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_A",
+      "query": "clock",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.25459685921669006,
+      "margin": 0.0026748478412628174,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.25459685921669006
+        },
+        {
+          "id": 1,
+          "score": 0.25192201137542725
+        },
+        {
+          "id": 0,
+          "score": 0.24959564208984375
+        },
+        {
+          "id": 3,
+          "score": 0.24091513454914093
+        }
+      ],
+      "label": "clock",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_A",
+      "query": "blue flower",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24769234657287598,
+      "margin": 0.019334733486175537,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.24769234657287598
+        },
+        {
+          "id": 1,
+          "score": 0.22835761308670044
+        },
+        {
+          "id": 0,
+          "score": 0.2117706537246704
+        },
+        {
+          "id": 3,
+          "score": 0.19566835463047028
+        }
+      ],
+      "label": "blue flower",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_B",
+      "query": "brown shoe",
+      "kind": "missing",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2512547969818115,
+      "margin": 0.01651233434677124,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.2512547969818115
+        },
+        {
+          "id": 2,
+          "score": 0.23474246263504028
+        },
+        {
+          "id": 1,
+          "score": 0.2053442895412445
+        }
+      ],
+      "label": "brown shoe",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_B",
+      "query": "camera",
+      "kind": "positive",
+      "expected": 0,
+      "correct": true,
+      "first": 0,
+      "matched": true,
+      "target_id": 0,
+      "center_px": [
+        772,
+        875
+      ],
+      "score": 0.3310902416706085,
+      "margin": 0.08502520620822906,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.3310902416706085
+        },
+        {
+          "id": 2,
+          "score": 0.24606503546237946
+        },
+        {
+          "id": 1,
+          "score": 0.22080698609352112
+        }
+      ],
+      "label": "camera",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_B",
+      "query": "pink flower",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        888,
+        725
+      ],
+      "score": 0.3018200695514679,
+      "margin": 0.09994843602180481,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.3018200695514679
+        },
+        {
+          "id": 0,
+          "score": 0.20187163352966309
+        },
+        {
+          "id": 2,
+          "score": 0.19723469018936157
+        }
+      ],
+      "alternative_color": "white",
+      "alternative_score": 0.28639864921569824,
+      "label": "pink flower",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_B",
+      "query": "hamburger",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        945,
+        852
+      ],
+      "score": 0.3225160837173462,
+      "margin": 0.09559985995292664,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.3225160837173462
+        },
+        {
+          "id": 0,
+          "score": 0.22691622376441956
+        },
+        {
+          "id": 1,
+          "score": 0.20735962688922882
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_B",
+      "query": "cat",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2303873598575592,
+      "margin": 0.002934366464614868,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.2303873598575592
+        },
+        {
+          "id": 2,
+          "score": 0.22745299339294434
+        },
+        {
+          "id": 1,
+          "score": 0.2024092972278595
+        }
+      ],
+      "label": "cat",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_B",
+      "query": "banana",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24758754670619965,
+      "margin": 0.034214019775390625,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.24758754670619965
+        },
+        {
+          "id": 0,
+          "score": 0.21337352693080902
+        },
+        {
+          "id": 1,
+          "score": 0.19579406082630157
+        }
+      ],
+      "label": "banana",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_B",
+      "query": "clock",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.25930067896842957,
+      "margin": 0.026913151144981384,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.25930067896842957
+        },
+        {
+          "id": 1,
+          "score": 0.23238752782344818
+        },
+        {
+          "id": 2,
+          "score": 0.22489385306835175
+        }
+      ],
+      "label": "clock",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic4_B",
+      "query": "blue flower",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.25938841700553894,
+      "margin": 0.04939238727092743,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.25938841700553894
+        },
+        {
+          "id": 0,
+          "score": 0.2099960297346115
+        },
+        {
+          "id": 2,
+          "score": 0.1869623064994812
+        }
+      ],
+      "label": "blue flower",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_A",
+      "query": "dog",
+      "kind": "positive",
+      "expected": 0,
+      "correct": true,
+      "first": 0,
+      "matched": true,
+      "target_id": 0,
+      "center_px": [
+        914,
+        726
+      ],
+      "score": 0.2823936343193054,
+      "margin": 0.05140495300292969,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.2823936343193054
+        },
+        {
+          "id": 3,
+          "score": 0.23098868131637573
+        },
+        {
+          "id": 1,
+          "score": 0.22428865730762482
+        },
+        {
+          "id": 2,
+          "score": 0.22306974232196808
+        }
+      ],
+      "label": "dog",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_A",
+      "query": "camera",
+      "kind": "positive",
+      "expected": 1,
+      "correct": false,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2685128450393677,
+      "margin": 0.0025061964988708496,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.2685128450393677
+        },
+        {
+          "id": 1,
+          "score": 0.2660066485404968
+        },
+        {
+          "id": 2,
+          "score": 0.24075187742710114
+        },
+        {
+          "id": 0,
+          "score": 0.2261083573102951
+        }
+      ],
+      "label": "camera",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_A",
+      "query": "rose",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        1102,
+        623
+      ],
+      "score": 0.30164775252342224,
+      "margin": 0.07626761496067047,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.30164775252342224
+        },
+        {
+          "id": 3,
+          "score": 0.22538013756275177
+        },
+        {
+          "id": 0,
+          "score": 0.22487391531467438
+        },
+        {
+          "id": 1,
+          "score": 0.21314901113510132
+        }
+      ],
+      "label": "rose",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_A",
+      "query": "hamburger",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24274469912052155,
+      "margin": 0.01003769040107727,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.24274469912052155
+        },
+        {
+          "id": 3,
+          "score": 0.23270700871944427
+        },
+        {
+          "id": 0,
+          "score": 0.2230312079191208
+        },
+        {
+          "id": 1,
+          "score": 0.22248058021068573
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_A",
+      "query": "sneaker",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.25949639081954956,
+      "margin": 0.01588347554206848,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.25949639081954956
+        },
+        {
+          "id": 2,
+          "score": 0.24361291527748108
+        },
+        {
+          "id": 0,
+          "score": 0.23813477158546448
+        },
+        {
+          "id": 1,
+          "score": 0.22826191782951355
+        }
+      ],
+      "label": "sneaker",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_A",
+      "query": "bicycle",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24613091349601746,
+      "margin": 0.015437006950378418,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.24613091349601746
+        },
+        {
+          "id": 2,
+          "score": 0.23069390654563904
+        },
+        {
+          "id": 0,
+          "score": 0.21695581078529358
+        },
+        {
+          "id": 1,
+          "score": 0.21096360683441162
+        }
+      ],
+      "label": "bicycle",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_A",
+      "query": "purple flower",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24691684544086456,
+      "margin": 0.05019056797027588,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.24691684544086456
+        },
+        {
+          "id": 3,
+          "score": 0.19672627747058868
+        },
+        {
+          "id": 1,
+          "score": 0.1945399045944214
+        },
+        {
+          "id": 0,
+          "score": 0.19207458198070526
+        }
+      ],
+      "label": "purple flower",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_B",
+      "query": "dog",
+      "kind": "positive",
+      "expected": 0,
+      "correct": true,
+      "first": 0,
+      "matched": true,
+      "target_id": 0,
+      "center_px": [
+        647,
+        830
+      ],
+      "score": 0.29383301734924316,
+      "margin": 0.09106583893299103,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.29383301734924316
+        },
+        {
+          "id": 2,
+          "score": 0.20276717841625214
+        },
+        {
+          "id": 1,
+          "score": 0.1950635462999344
+        }
+      ],
+      "label": "dog",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_B",
+      "query": "camera",
+      "kind": "missing",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.22871223092079163,
+      "margin": 0.0059458911418914795,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.22871223092079163
+        },
+        {
+          "id": 2,
+          "score": 0.22276633977890015
+        },
+        {
+          "id": 0,
+          "score": 0.20565348863601685
+        }
+      ],
+      "label": "camera",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_B",
+      "query": "rose",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        886,
+        707
+      ],
+      "score": 0.30011385679244995,
+      "margin": 0.08407482504844666,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.30011385679244995
+        },
+        {
+          "id": 0,
+          "score": 0.2160390317440033
+        },
+        {
+          "id": 1,
+          "score": 0.1859874576330185
+        }
+      ],
+      "label": "rose",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_B",
+      "query": "hamburger",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.20833541452884674,
+      "margin": 0.01689988374710083,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.20833541452884674
+        },
+        {
+          "id": 1,
+          "score": 0.1914355307817459
+        },
+        {
+          "id": 2,
+          "score": 0.18944445252418518
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_B",
+      "query": "sneaker",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.22091986238956451,
+      "margin": 0.005287960171699524,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.22091986238956451
+        },
+        {
+          "id": 1,
+          "score": 0.215631902217865
+        },
+        {
+          "id": 2,
+          "score": 0.2129332274198532
+        }
+      ],
+      "label": "sneaker",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_B",
+      "query": "bicycle",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2004992514848709,
+      "margin": 0.0035779476165771484,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.2004992514848709
+        },
+        {
+          "id": 0,
+          "score": 0.19692130386829376
+        },
+        {
+          "id": 1,
+          "score": 0.19367799162864685
+        }
+      ],
+      "label": "bicycle",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic5_B",
+      "query": "purple flower",
+      "kind": "attribute",
+      "expected": null,
+      "correct": true,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.22476626932621002,
+      "margin": 0.05150961875915527,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.22476626932621002
+        },
+        {
+          "id": 0,
+          "score": 0.17325665056705475
+        },
+        {
+          "id": 1,
+          "score": 0.14353762567043304
+        }
+      ],
+      "label": "purple flower",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_A",
+      "query": "apple",
+      "kind": "positive",
+      "expected": 0,
+      "correct": true,
+      "first": 0,
+      "matched": true,
+      "target_id": 0,
+      "center_px": [
+        898,
+        795
+      ],
+      "score": 0.3015234172344208,
+      "margin": 0.04036858677864075,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.3015234172344208
+        },
+        {
+          "id": 1,
+          "score": 0.26115483045578003
+        },
+        {
+          "id": 3,
+          "score": 0.2375427484512329
+        },
+        {
+          "id": 2,
+          "score": 0.23568202555179596
+        }
+      ],
+      "label": "apple",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_A",
+      "query": "flower",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        1018,
+        609
+      ],
+      "score": 0.2827671766281128,
+      "margin": 0.05372104048728943,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2827671766281128
+        },
+        {
+          "id": 0,
+          "score": 0.22904613614082336
+        },
+        {
+          "id": 3,
+          "score": 0.22531048953533173
+        },
+        {
+          "id": 2,
+          "score": 0.20322972536087036
+        }
+      ],
+      "label": "flower",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_A",
+      "query": "hamburger",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        1066,
+        791
+      ],
+      "score": 0.29288750886917114,
+      "margin": 0.03718698024749756,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.29288750886917114
+        },
+        {
+          "id": 0,
+          "score": 0.2557005286216736
+        },
+        {
+          "id": 1,
+          "score": 0.24544505774974823
+        },
+        {
+          "id": 3,
+          "score": 0.23284083604812622
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_A",
+      "query": "dog",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.23962023854255676,
+      "margin": 0.0025482773780822754,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.23962023854255676
+        },
+        {
+          "id": 2,
+          "score": 0.2370719611644745
+        },
+        {
+          "id": 1,
+          "score": 0.23506903648376465
+        },
+        {
+          "id": 0,
+          "score": 0.22908347845077515
+        }
+      ],
+      "label": "dog",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_A",
+      "query": "cat",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2332736700773239,
+      "margin": 0.007517635822296143,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2332736700773239
+        },
+        {
+          "id": 3,
+          "score": 0.22575603425502777
+        },
+        {
+          "id": 0,
+          "score": 0.21940851211547852
+        },
+        {
+          "id": 2,
+          "score": 0.2177668958902359
+        }
+      ],
+      "label": "cat",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_A",
+      "query": "clock",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 3,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2564355432987213,
+      "margin": 0.008648723363876343,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.2564355432987213
+        },
+        {
+          "id": 1,
+          "score": 0.24778681993484497
+        },
+        {
+          "id": 2,
+          "score": 0.2097250372171402
+        },
+        {
+          "id": 0,
+          "score": 0.2096281349658966
+        }
+      ],
+      "label": "clock",
+      "camera_id": "A",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_B",
+      "query": "apple",
+      "kind": "missing",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2602999806404114,
+      "margin": 0.02520616352558136,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2602999806404114
+        },
+        {
+          "id": 0,
+          "score": 0.23509381711483002
+        }
+      ],
+      "label": "apple",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_B",
+      "query": "flower",
+      "kind": "missing",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.23962417244911194,
+      "margin": 0.04682640731334686,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.23962417244911194
+        },
+        {
+          "id": 0,
+          "score": 0.19279776513576508
+        }
+      ],
+      "label": "flower",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_B",
+      "query": "hamburger",
+      "kind": "positive",
+      "expected": 0,
+      "correct": true,
+      "first": 0,
+      "matched": true,
+      "target_id": 0,
+      "center_px": [
+        758,
+        908
+      ],
+      "score": 0.30840277671813965,
+      "margin": 0.059764936566352844,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.30840277671813965
+        },
+        {
+          "id": 1,
+          "score": 0.2486378401517868
+        }
+      ],
+      "label": "hamburger",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_B",
+      "query": "dog",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.25017809867858887,
+      "margin": 0.0009522140026092529,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.25017809867858887
+        },
+        {
+          "id": 0,
+          "score": 0.24922588467597961
+        }
+      ],
+      "label": "dog",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_B",
+      "query": "cat",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.24985922873020172,
+      "margin": 0.042191341519355774,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.24985922873020172
+        },
+        {
+          "id": 0,
+          "score": 0.20766788721084595
+        }
+      ],
+      "label": "cat",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "occlusion",
+      "scene": "pic6_B",
+      "query": "clock",
+      "kind": "absent",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.264313280582428,
+      "margin": 0.04352162778377533,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.264313280582428
+        },
+        {
+          "id": 0,
+          "score": 0.22079165279865265
+        }
+      ],
+      "label": "clock",
+      "camera_id": "B",
+      "frame_id": 0
+    },
+    {
+      "group": "slide",
+      "scene": "clocks-cats",
+      "query": "a photo of a white clock",
+      "kind": "positive",
+      "expected": 0,
+      "correct": true,
+      "first": 0,
+      "matched": true,
+      "target_id": 0,
+      "center_px": [
+        149,
+        217
+      ],
+      "score": 0.30028823018074036,
+      "margin": 0.020568817853927612,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.30028823018074036
+        },
+        {
+          "id": 2,
+          "score": 0.27971941232681274
+        },
+        {
+          "id": 1,
+          "score": 0.22902841866016388
+        },
+        {
+          "id": 3,
+          "score": 0.20205794274806976
+        }
+      ],
+      "alternative_color": "brown",
+      "alternative_score": 0.2993905246257782,
+      "label": "white clock",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "clocks-cats",
+      "query": "a photo of a white cat",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        323,
+        173
+      ],
+      "score": 0.29229849576950073,
+      "margin": 0.03369849920272827,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.29229849576950073
+        },
+        {
+          "id": 3,
+          "score": 0.25859999656677246
+        },
+        {
+          "id": 0,
+          "score": 0.13834503293037415
+        },
+        {
+          "id": 2,
+          "score": 0.11864583194255829
+        }
+      ],
+      "alternative_color": "gray",
+      "alternative_score": 0.27400892972946167,
+      "label": "white cat",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "clocks-cats",
+      "query": "a photo of a black clock",
+      "kind": "positive",
+      "expected": 2,
+      "correct": true,
+      "first": 2,
+      "matched": true,
+      "target_id": 2,
+      "center_px": [
+        254,
+        368
+      ],
+      "score": 0.3094552755355835,
+      "margin": 0.025089949369430542,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.3094552755355835
+        },
+        {
+          "id": 0,
+          "score": 0.28436532616615295
+        },
+        {
+          "id": 1,
+          "score": 0.20024001598358154
+        },
+        {
+          "id": 3,
+          "score": 0.1819906085729599
+        }
+      ],
+      "alternative_color": "pink",
+      "alternative_score": 0.3080711364746094,
+      "label": "black clock",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "clocks-cats",
+      "query": "a photo of a yellow cat",
+      "kind": "positive",
+      "expected": 3,
+      "correct": true,
+      "first": 3,
+      "matched": true,
+      "target_id": 3,
+      "center_px": [
+        429,
+        387
+      ],
+      "score": 0.2840375006198883,
+      "margin": 0.024932920932769775,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 3,
+          "score": 0.2840375006198883
+        },
+        {
+          "id": 1,
+          "score": 0.25910457968711853
+        },
+        {
+          "id": 0,
+          "score": 0.13174229860305786
+        },
+        {
+          "id": 2,
+          "score": 0.11490508168935776
+        }
+      ],
+      "alternative_color": "brown",
+      "alternative_score": 0.26479271054267883,
+      "label": "yellow cat",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "clocks-cats",
+      "query": "cat",
+      "kind": "ambiguous",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2851565480232239,
+      "margin": 0.012977927923202515,
+      "reason": "ambiguous",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.2851565480232239
+        },
+        {
+          "id": 3,
+          "score": 0.27217862010002136
+        },
+        {
+          "id": 0,
+          "score": 0.1475421041250229
+        },
+        {
+          "id": 2,
+          "score": 0.14697177708148956
+        }
+      ],
+      "label": "cat",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "clocks-cats",
+      "query": "clock",
+      "kind": "ambiguous",
+      "expected": null,
+      "correct": true,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.2977636158466339,
+      "margin": 0.009539097547531128,
+      "reason": "ambiguous",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.2977636158466339
+        },
+        {
+          "id": 2,
+          "score": 0.2882245182991028
+        },
+        {
+          "id": 1,
+          "score": 0.2151295244693756
+        },
+        {
+          "id": 3,
+          "score": 0.19774310290813446
+        }
+      ],
+      "label": "clock",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "breeds",
+      "query": "a photo of a corgi",
+      "kind": "positive",
+      "expected": 0,
+      "correct": false,
+      "first": 0,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.25979936122894287,
+      "margin": 0.0060034990310668945,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 0,
+          "score": 0.25979936122894287
+        },
+        {
+          "id": 1,
+          "score": 0.253795862197876
+        },
+        {
+          "id": 2,
+          "score": 0.22045032680034637
+        }
+      ],
+      "label": "corgi",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "breeds",
+      "query": "a photo of a husky",
+      "kind": "positive",
+      "expected": 1,
+      "correct": true,
+      "first": 1,
+      "matched": true,
+      "target_id": 1,
+      "center_px": [
+        1092,
+        176
+      ],
+      "score": 0.28700554370880127,
+      "margin": 0.05377283692359924,
+      "reason": "matched",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.28700554370880127
+        },
+        {
+          "id": 0,
+          "score": 0.23323270678520203
+        },
+        {
+          "id": 2,
+          "score": 0.19891397655010223
+        }
+      ],
+      "label": "husky",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "breeds",
+      "query": "a photo of a labrador",
+      "kind": "positive",
+      "expected": 2,
+      "correct": false,
+      "first": 2,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.27753469347953796,
+      "margin": 0.048135608434677124,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 2,
+          "score": 0.27753469347953796
+        },
+        {
+          "id": 1,
+          "score": 0.22939908504486084
+        },
+        {
+          "id": 0,
+          "score": 0.22695475816726685
+        }
+      ],
+      "label": "labrador",
+      "camera_id": null,
+      "frame_id": null
+    },
+    {
+      "group": "slide",
+      "scene": "breeds",
+      "query": "dog",
+      "kind": "ambiguous",
+      "expected": null,
+      "correct": true,
+      "first": 1,
+      "matched": false,
+      "target_id": null,
+      "center_px": null,
+      "score": 0.27514758706092834,
+      "margin": 0.006440788507461548,
+      "reason": "low_score",
+      "ranking": [
+        {
+          "id": 1,
+          "score": 0.27514758706092834
+        },
+        {
+          "id": 2,
+          "score": 0.2687067985534668
+        },
+        {
+          "id": 0,
+          "score": 0.2551869750022888
+        }
+      ],
+      "label": "dog",
+      "camera_id": null,
+      "frame_id": null
+    }
+  ]
+}

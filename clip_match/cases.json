@@ -1,0 +1,8 @@
+[
+  {"scene":1, "targets":{"a photo of a yellow cat":[[990,615],[760,700]], "dog":[[1170,610],[950,700]], "red apple":[[975,775],[750,875]], "sneaker":[[1135,780],[925,890]]}, "absent":["banana","clock","hamburger"]},
+  {"scene":2, "targets":{"sports shoe":[[935,775],[695,875]], "red apple":[[1100,505],[885,580]], "hamburger":[[1170,690],[960,795]]}, "absent":["cat","camera","flower"]},
+  {"scene":3, "targets":{"brown shoe":[[890,755],[650,850]], "blue sneaker":[[1050,615],[825,710]], "burger":[[1160,800],[960,915]]}, "absent":["dog","apple","bicycle"], "ambiguous":["shoe"]},
+  {"scene":4, "targets":{"brown shoe":[[915,805],[675,900]], "camera":[[1040,765],[770,875]], "pink flower":[[1100,605],[890,725]], "hamburger":[[1170,810],[945,850]]}, "absent":["cat","banana","clock"]},
+  {"scene":5, "targets":{"dog":[[915,725],[645,830]], "camera":[[930,600],[620,700]], "rose":[[1100,625],[885,705]]}, "absent":["hamburger","sneaker","bicycle"]},
+  {"scene":6, "targets":{"apple":[[900,795],[640,905]], "flower":[[1020,610],[790,690]], "hamburger":[[1065,790],[760,910]]}, "absent":["dog","cat","clock"]}
+]
