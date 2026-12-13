@@ -1,46 +1,46 @@
 {
   "version": 1,
-  "created": "2026-12-10 17:27:07",
-  "cx": 780.0,
-  "cy": 380.0,
-  "H": 360.0,
-  "z_ref": 121.6,
+  "created": "2026-12-13 18:09:39",
+  "cx": 480.0,
+  "cy": 185.0,
+  "H": 414.7,
+  "z_ref": 136.5,
   "homography": [
     [
-      -0.06454682512040343,
-      -0.16367472265644042,
-      282.969729588165
+      -0.005868822512254649,
+      -0.24620920813486238,
+      255.45655111985718
     ],
     [
-      -0.19087122215778676,
-      0.11065095649104867,
-      -105.5471477626732
+      -0.2694157661389673,
+      0.002157800521585039,
+      42.12726830726566
     ],
     [
-      0.00023494557199109684,
-      1.3054020219052962e-06,
+      -5.120296454926478e-06,
+      0.00011477641429407363,
       1.0
     ]
   ],
-  "image_width": 1280,
-  "image_height": 720,
+  "image_width": 640,
+  "image_height": 480,
   "points_count": 10,
   "inliers_count": 10,
   "outlier_indices": [],
-  "residual_mean_mm": 0.3884372093155003,
-  "residual_max_mm": 1.0448917881545925,
-  "loo_mean_mm": 0.6417284910228497,
-  "loo_max_mm": 1.2379093006769004,
+  "residual_mean_mm": 0.5417478961272691,
+  "residual_max_mm": 0.9624942320189273,
+  "loo_mean_mm": 0.9664602001185078,
+  "loo_max_mm": 1.6480497821649571,
   "camera_index": 1,
   "orientation": [
-    176.99,
-    -0.05,
-    -94.02
+    179.7,
+    9.06,
+    85.68
   ],
   "marker": {
     "mode": "led",
-    "min_area": 2500
+    "min_area": 625
   },
-  "source_points": "c:\\Users\\lenovo\\OneDrive\\桌面\\媒认\\team\\control\\data\\dual_points.json",
-  "notes": "fast 11-point dual calibration"
+  "source_points": "C:\\Users\\lenovo\\OneDrive\\桌面\\媒认\\team\\control\\data\\dual_points.json",
+  "notes": "wide grid 31 points"
 }

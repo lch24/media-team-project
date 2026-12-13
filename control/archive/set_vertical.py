@@ -15,6 +15,8 @@ import time
 
 from pymycobot.mycobot280 import MyCobot280
 
+from serial_port import find_arm_port
+
 
 def read_coords(mc):
     c = mc.get_coords()
@@ -45,7 +47,7 @@ def wait_angles(mc, target, tol=2.0, timeout=20.0, poll=0.25):
 
 def main():
     parser = argparse.ArgumentParser(description="把末端姿态调到竖直朝下")
-    parser.add_argument("--port", default="COM5")
+    parser.add_argument("--port", default=find_arm_port() or "COM6")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--rx", type=float, default=-180.0)
     parser.add_argument("--ry", type=float, default=0.0)

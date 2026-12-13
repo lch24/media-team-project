@@ -19,7 +19,9 @@ import tkinter as tk
 
 from pymycobot.mycobot280 import MyCobot280
 
-PORT = "COM5"
+from serial_port import find_arm_port
+
+PORT = find_arm_port() or "COM6"
 BAUD = 115200
 SPEED = 20
 STEP = 1.5          # 每 0.1 秒转动的角度
@@ -36,7 +38,10 @@ time.sleep(0.5)
 
 angles = mc.get_angles()
 if not isinstance(angles, list) or len(angles) != 6:
-    raise SystemExit("机械臂连接失败，检查 COM5 和 USB UART 模式")
+    raise SystemExit(
+        f"机械臂连接失败（{PORT}）：串口可能已打开，但角度读不到。"
+        "检查上电、屏幕 Transponder→USB UART、末端 Atom 是否连好。"
+    )
 
 target = [float(v) for v in angles]
 pressed = set()

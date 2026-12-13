@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
-"""点击目标上方悬停（不用 Δ）。
+"""点击目标 → 悬停 → 可选竖直下压 + 反馈停止。
 
 流程:
     1. 脚本先把机械臂移到安全位（不挡相机）；
     2. 弹出两台相机画面，你在两张图里点击同一个目标点；
     3. 三角化该点，机械臂移到该点上方 --hover-z 处；
-    4. 泵保持标定时的朝下姿态；不下探、不碰物块。
+    4. 终端 Enter：先快下到估计接触点上方，再 1mm 步进慢下；
+    5. 错误码/姿态漂/z 不跟随就停；可选关阀开泵。
 
 用法:
     python click_hover.py
-    python click_hover.py --hover-z 180
+    python click_hover.py --pump-on-stop
 """
 
 import argparse
+import json
 import os
 import time
 
@@ -21,7 +23,8 @@ import numpy as np
 
 from pymycobot.mycobot280 import MyCobot280
 
-from calibration import CameraModel
+from calibration import CameraModel, detect_led_center
+from serial_port import find_arm_port
 from stereo import triangulate
 
 
@@ -201,11 +204,42 @@ def open_camera(index, width, height):
     return cap
 
 
+def scaled_min_area(width, height):
+    scale = min(float(width) / 1280.0, float(height) / 720.0)
+    return max(150, int(round(2500.0 * scale * scale)))
+
+
+def measure_led(cam0, cam1, width, height, model0, model1):
+    """当前位姿下检测两台相机的 LED，三角化出实际法兰位置。"""
+    min_area = scaled_min_area(width, height)
+    leds = []
+    for idx in (cam0, cam1):
+        cap = open_camera(idx, width, height)
+        if cap is None:
+            return None
+        led = None
+        for _ in range(3):
+            cap.read()
+            time.sleep(0.01)
+            ok, f = cap.read()
+            if ok and f is not None:
+                led = detect_led_center(f, min_area=min_area)
+            if led is not None:
+                break
+            time.sleep(0.1)
+        cap.release()
+        leds.append(led)
+    if leds[0] is None or leds[1] is None:
+        return None
+    return triangulate(model0, (leds[0]["u"], leds[0]["v"]),
+                       model1, (leds[1]["u"], leds[1]["v"]))
+
+
 def main():
     parser = argparse.ArgumentParser(description="点击目标上方悬停")
     parser.add_argument("--model0", default=os.path.join(DATA_DIR, "dual_cam0.json"))
     parser.add_argument("--model1", default=os.path.join(DATA_DIR, "dual_cam1.json"))
-    parser.add_argument("--port", default="COM5")
+    parser.add_argument("--port", default=find_arm_port() or "COM6")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--cam0", type=int, default=None)
     parser.add_argument("--cam1", type=int, default=None)
@@ -216,9 +250,9 @@ def main():
     parser.add_argument("--hover-z", type=float, default=180.0,
                         help="悬停的法兰 z，默认 180mm")
     parser.add_argument("--speed", type=int, default=15)
-    parser.add_argument("--tool-offset", type=float, default=50.0,
-                        help="模型里法兰到吸盘尖端的有效竖直偏移，默认 50mm；"
-                             "物理 LED-to-tip 14cm 里 LED 到法兰那段已被模型 Q 吸收")
+    parser.add_argument("--tool-offset", type=float, default=151.6,
+                        help="竖直接触常数 K：接触法兰 z = 物块顶面 Q.z + K，"
+                             "2026-12-13 实测 151.6mm（旧默认 50 已作废）")
     parser.add_argument("--fast-margin", type=float, default=20.0,
                         help="快下停在估计接触点上方多少 mm，默认 20")
     parser.add_argument("--fast-speed", type=int, default=30,
@@ -245,6 +279,14 @@ def main():
                         help="停止时开泵")
     parser.add_argument("--pump-pin", type=int, default=5)
     parser.add_argument("--valve-pin", type=int, default=2)
+    parser.add_argument("--tool-dx", type=float, default=None,
+                        help="工具横向偏移 dx（尖端相对 LED），默认读 data/tool_xy.json")
+    parser.add_argument("--tool-dy", type=float, default=None,
+                        help="工具横向偏移 dy（尖端相对 LED）")
+    parser.add_argument("--tool-xy", default=os.path.join(DATA_DIR, "tool_xy.json"),
+                        help="工具偏移文件，默认 data/tool_xy.json")
+    parser.add_argument("--no-led-check", action="store_true",
+                        help="不做悬停后的 LED 视觉复核")
     args = parser.parse_args()
 
     model0 = CameraModel.load(args.model0)
@@ -263,6 +305,11 @@ def main():
     mc = MyCobot280(args.port, args.baud, timeout=0.4)
     time.sleep(0.5)
     try:
+        try:
+            mc.set_color(0, 0, 255)
+            time.sleep(0.3)
+        except Exception:
+            pass
         cur = read_coords(mc)
         angles = read_angles(mc)
         if cur is None or angles is None:
@@ -362,9 +409,30 @@ def main():
     if ori is None:
         print("[X] 模型里没有记录标定姿态")
         return 2
-    target = [float(q[0]), float(q[1]), float(args.hover_z)] + [float(v) for v in ori]
+    ori = [float(v) for v in ori]
+    tool_dx, tool_dy = 0.0, 0.0
+    if args.tool_dx is not None:
+        tool_dx = float(args.tool_dx)
+    if args.tool_dy is not None:
+        tool_dy = float(args.tool_dy)
+    if args.tool_dx is None and args.tool_dy is None and os.path.exists(args.tool_xy):
+        try:
+            with open(args.tool_xy, encoding="utf-8") as f:
+                td = json.load(f)
+            tool_dx = float(td.get("dx", 0.0))
+            tool_dy = float(td.get("dy", 0.0))
+            tool_ori = td.get("orientation")
+            if isinstance(tool_ori, (list, tuple)) and len(tool_ori) == 3:
+                ori = [float(v) for v in tool_ori]
+                print(f"使用 tool_xy 里配套姿态: {[round(v, 1) for v in ori]}")
+        except Exception as e:
+            print(f"[!] 读取 tool_xy 失败: {e}")
+    target_xy = [float(q[0]) - tool_dx, float(q[1]) - tool_dy]
+    target = [target_xy[0], target_xy[1], float(args.hover_z)] + [float(v) for v in ori]
 
     print()
+    print(f"工具偏移: dx={tool_dx:.1f}mm dy={tool_dy:.1f}mm  "
+          f"（目标 = Q − tool）")
     print(f"点击像素: cam0=({p0[0]:.2f},{p0[1]:.2f})  "
           f"cam1=({p1[0]:.2f},{p1[1]:.2f})")
     print(f"三角化 Q = ({q[0]:.2f}, {q[1]:.2f}, {q[2]:.2f})  "
@@ -398,13 +466,20 @@ def main():
             if drift > 5.0:
                 print("[!] 泵可能不够竖直；用键盘遥操作微调。")
 
+        actual = read_coords(mc)
+        if actual is not None:
+            ex = actual[0] - target_xy[0]
+            ey = actual[1] - target_xy[1]
+            print(f"到位检查: 实际=({actual[0]:.2f},{actual[1]:.2f}) "
+                  f"误差=({ex:+.2f},{ey:+.2f})mm")
+
         z0 = actual[2] if actual is not None else args.hover_z
         try:
             ans = input("按 Enter 开始竖直下压，输入 n 只悬停: ")
         except EOFError:
             ans = "n"
         if ans.strip().lower() != "n":
-            descend(mc, (q[0], q[1]), z0, ori, args, q[2])
+            descend(mc, (target_xy[0], target_xy[1]), z0, ori, args, q[2])
         else:
             print("只悬停，结束")
     finally:

@@ -1,0 +1,151 @@
+{
+  "min_score": 0.235,
+  "min_margin": 0.012,
+  "generic_margin": 0.025,
+  "color_groups": [
+    [
+      "red",
+      "pink",
+      "brown"
+    ],
+    [
+      "orange",
+      "yellow"
+    ],
+    [
+      "green"
+    ],
+    [
+      "blue",
+      "purple"
+    ],
+    [
+      "black",
+      "gray"
+    ],
+    [
+      "white"
+    ]
+  ],
+  "color_tolerance": 0.012,
+  "generic_labels": [
+    "shoe",
+    "shoes",
+    "dog",
+    "cat",
+    "clock",
+    "flower",
+    "apple",
+    "car",
+    "bird",
+    "cup"
+  ],
+  "rotations": [
+    0,
+    90,
+    180,
+    270
+  ],
+  "templates": [
+    "a photo of {article} {label}.",
+    "a picture of {article} {label}.",
+    "a close-up photo of {article} {label}."
+  ],
+  "synonyms": {
+    "yellow cat": [
+      "orange cat",
+      "ginger cat"
+    ],
+    "orange cat": [
+      "ginger cat"
+    ],
+    "sneaker": [
+      "running shoe",
+      "sports shoe"
+    ],
+    "hamburger": [
+      "burger"
+    ],
+    "husky": [
+      "siberian husky dog"
+    ],
+    "corgi": [
+      "corgi dog"
+    ],
+    "labrador": [
+      "labrador retriever dog"
+    ],
+    "yellow dog": [
+      "tan dog"
+    ],
+    "brown shoe": [
+      "brown leather shoe"
+    ]
+  },
+  "aliases": {
+    "kitty": "cat",
+    "kitten": "cat",
+    "doggy": "dog",
+    "burger": "hamburger",
+    "sports shoe": "sneaker",
+    "running shoe": "sneaker"
+  },
+  "colors": {
+    "白": "white",
+    "黑": "black",
+    "黄": "yellow",
+    "橘": "orange",
+    "橙": "orange",
+    "粉红": "pink",
+    "粉": "pink",
+    "红": "red",
+    "棕": "brown",
+    "褐": "brown",
+    "蓝": "blue",
+    "绿": "green",
+    "紫": "purple",
+    "灰": "gray"
+  },
+  "chinese": {
+    "猫": "cat",
+    "小猫": "cat",
+    "猫咪": "cat",
+    "狗": "dog",
+    "小狗": "dog",
+    "狗狗": "dog",
+    "柯基": "corgi",
+    "柯基犬": "corgi",
+    "哈士奇": "husky",
+    "拉布拉多": "labrador",
+    "拉布拉多犬": "labrador",
+    "钟": "clock",
+    "钟表": "clock",
+    "时钟": "clock",
+    "闹钟": "alarm clock",
+    "手表": "watch",
+    "相机": "camera",
+    "照相机": "camera",
+    "鞋": "shoe",
+    "鞋子": "shoe",
+    "运动鞋": "sneaker",
+    "跑鞋": "sneaker",
+    "皮鞋": "leather shoe",
+    "高跟鞋": "high heel",
+    "苹果": "apple",
+    "番茄": "tomato",
+    "西红柿": "tomato",
+    "香蕉": "banana",
+    "橙子": "orange",
+    "汉堡": "hamburger",
+    "汉堡包": "hamburger",
+    "花": "flower",
+    "花朵": "flower",
+    "玫瑰": "rose",
+    "玫瑰花": "rose",
+    "汽车": "car",
+    "自行车": "bicycle",
+    "飞机": "airplane",
+    "鸟": "bird",
+    "杯子": "cup"
+  }
+}
