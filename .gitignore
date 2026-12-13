@@ -1,10 +1,17 @@
 # Python
 __pycache__/
 *.pyc
+.venv/
+venv/
+.runtime/
 
-# Windows
+# OS
 desktop.ini
 Thumbs.db
+.DS_Store
 
 # IDE
 .vscode/
+
+# Integration runtime outputs
+integration/outputs/
