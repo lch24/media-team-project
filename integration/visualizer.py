@@ -177,15 +177,19 @@ def render_dashboard(
     )
 
     norm_label = result.clip_0.get("label") or result.clip_1.get("label") or "(blocked/invalid)"
+    bin_tag = f" -> {result.target_bin}" if result.target_bin else ""
     hdr_tag = f"  |  HDR:{result.hdr_mode}" if result.hdr_used else ""
-    line1 = f"Label: {norm_label}   |   Attempts: {result.attempts}   |   Frame #{result.frame_id}{hdr_tag}"
+    line1 = f"Target: {norm_label}{bin_tag}   |   Attempts: {result.attempts}   |   Frame #{result.frame_id}{hdr_tag}"
 
     if st.point_xyz_mm is not None:
         q = st.point_xyz_mm
+        flange_tag = (
+            f"  flange=({result.target_flange_xy[0]:.1f},{result.target_flange_xy[1]:.1f})"
+            if result.target_flange_xy is not None else ""
+        )
         line2 = (
-            f"3D Q=({q[0]:.1f}, {q[1]:.1f}, {q[2]:.1f}) mm  "
-            f"gap={st.ray_gap_mm:.2f} mm  angle={st.angle_deg:.1f} deg  "
-            f"in_ws={st.in_workspace}"
+            f"3D Q=({q[0]:.1f}, {q[1]:.1f}, {q[2]:.1f}) mm{flange_tag}  "
+            f"gap={st.ray_gap_mm:.2f} mm  in_ws={st.in_workspace}"
         )
     elif st.reason == "color_conflict":
         c_info = []

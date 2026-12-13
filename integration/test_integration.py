@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""模块 4 核心鲁棒性逻辑单元测试（无需下载 CLIP 权重，秒级运行）。"""
+"""模块 4 核心鲁棒性与实机对齐逻辑单元测试（无需下载 CLIP 权重，秒级运行）。"""
 
 import json
 import unittest
@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 
 from control.calibration import CameraModel
-from integration.arm_wrapper import MockArmController
+from integration.arm_wrapper import MockArmController, load_tool_offset
 from integration.hdr import assess_exposure, software_hdr_enhance, temporal_denoise
-from integration.pipeline import load_integration_config
+from integration.pipeline import load_integration_config, parse_instruction_and_bin
 from integration.stereo_matcher import match_stereo_candidates
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -27,10 +27,21 @@ class TestStereoMatcherAndArm(unittest.TestCase):
             p for p in pts["poses"]
             if all(p.get(k) for k in ("reached", "actual", "cam0", "cam1"))
         ]
-        # 选同一高度平面上 XY 距离较远的两个点（pose 1 和 pose 4）模拟桌上两个不同方块
-        cls.pA = cls.valid_poses[1]
-        cls.pB = cls.valid_poses[4]
+        # 选 XY 距离最远的两个标定点模拟桌上两个不同方块
+        cls.pA = cls.valid_poses[0]
+        cls.pB = max(
+            cls.valid_poses,
+            key=lambda p: (p["actual"][0] - cls.pA["actual"][0]) ** 2 + (p["actual"][1] - cls.pA["actual"][1]) ** 2,
+        )
         cls.size = (int(cls.m0.image_width), int(cls.m0.image_height))
+        xs = [p["actual"][0] for p in cls.valid_poses]
+        ys = [p["actual"][1] for p in cls.valid_poses]
+        zs = [p["actual"][2] for p in cls.valid_poses]
+        cls.test_bounds = {
+            "x": [min(xs) - 30, max(xs) + 30],
+            "y": [min(ys) - 30, max(ys) + 30],
+            "z": [min(zs) - 30, max(zs) + 30],
+        }
 
     def _cands(self):
         c0 = [
@@ -49,9 +60,8 @@ class TestStereoMatcherAndArm(unittest.TestCase):
               "ranking": [{"id": 0, "score": 0.32}, {"id": 1, "score": 0.21}]}
         r1 = {"matched": True, "target_id": 0, "score": 0.31, "reason": "matched",
               "ranking": [{"id": 0, "score": 0.31}, {"id": 1, "score": 0.20}]}
-        # 放宽 z 范围以匹配标定点高度（标定点 z 约 100~155mm）
         stereo_cfg = dict(self.cfg["stereo"])
-        stereo_cfg["workspace_bounds"] = {"x": [100, 260], "y": [-200, -60], "z": [0, 200]}
+        stereo_cfg["workspace_bounds"] = self.test_bounds
         res = match_stereo_candidates(c0, c1, r0, r1, self.m0, self.m1, self.size, self.size, stereo_cfg)
         self.assertTrue(res.ok)
         self.assertFalse(res.recovered)
@@ -65,7 +75,7 @@ class TestStereoMatcherAndArm(unittest.TestCase):
         r1 = {"matched": True, "target_id": 1, "score": 0.29, "reason": "matched",
               "ranking": [{"id": 1, "score": 0.29}, {"id": 0, "score": 0.27}]}
         stereo_cfg = dict(self.cfg["stereo"])
-        stereo_cfg["workspace_bounds"] = {"x": [100, 260], "y": [-200, -60], "z": [0, 200]}
+        stereo_cfg["workspace_bounds"] = self.test_bounds
         res = match_stereo_candidates(c0, c1, r0, r1, self.m0, self.m1, self.size, self.size, stereo_cfg)
         self.assertTrue(res.ok)
         self.assertTrue(res.recovered)
@@ -78,7 +88,7 @@ class TestStereoMatcherAndArm(unittest.TestCase):
         r1 = {"matched": True, "target_id": 1, "score": 0.31, "reason": "matched",
               "ranking": [{"id": 1, "score": 0.31}, {"id": 0, "score": 0.15}]}
         stereo_cfg = dict(self.cfg["stereo"])
-        stereo_cfg["workspace_bounds"] = {"x": [100, 260], "y": [-200, -60], "z": [0, 200]}
+        stereo_cfg["workspace_bounds"] = self.test_bounds
         res = match_stereo_candidates(c0, c1, r0, r1, self.m0, self.m1, self.size, self.size, stereo_cfg)
         self.assertFalse(res.ok)
         self.assertIn(res.reason, ("stereo_mismatch", "out_of_workspace"))
@@ -96,10 +106,24 @@ class TestStereoMatcherAndArm(unittest.TestCase):
 
     def test_mock_arm_full_cycle(self):
         arm = MockArmController(self.cfg["arm"], self.m0.orientation)
-        r = arm.pick_and_place([175.0, -125.0, 20.0])
+        dx, dy, _ = load_tool_offset()
+        r = arm.pick_and_place([180.0, 20.0, 10.0], bin_name="binB")
         self.assertTrue(r.success)
         self.assertEqual(r.error_code, 0)
-        self.assertIn("pump_off_release", " ".join(r.trajectory).replace("pump_off_and_release_valve", "pump_off_release"))
+        self.assertEqual(r.bin_name, "binB")
+        self.assertAlmostEqual(r.target_flange_xy[0], round(180.0 - dx, 1), places=1)
+        self.assertAlmostEqual(r.target_flange_xy[1], round(20.0 - dy, 1), places=1)
+        self.assertIn("release_at_binB", " ".join(r.trajectory))
+
+    def test_parse_instruction_and_bin_bilingual(self):
+        self.assertEqual(parse_instruction_and_bin("put the dog into binA"), ("dog", "binA"))
+        self.assertEqual(parse_instruction_and_bin("pick the blue shoe and put it in bin B"), ("blue shoe", "binB"))
+        obj_cn, b_cn = parse_instruction_and_bin("把黄色的猫放到C桶")
+        self.assertEqual(b_cn, "binC")
+        self.assertIn("黄色的猫", obj_cn)
+        # 安全词必须原样保留给 clip_match 拦截
+        obj_safe, _ = parse_instruction_and_bin("put human into binA")
+        self.assertIn("human", obj_safe)
 
     def test_hdr_exposure_assessment_and_enhancement(self):
         dark = np.full((120, 160, 3), 30, dtype=np.uint8)
@@ -111,13 +135,11 @@ class TestStereoMatcherAndArm(unittest.TestCase):
         self.assertEqual(assess_exposure(bright).condition, "overexposed")
         self.assertFalse(assess_exposure(normal).needs_hdr)
 
-        # 多帧降噪应显著降低噪声方差
         rng = np.random.default_rng(0)
         noisy_frames = [np.clip(60 + rng.normal(0, 15, (80, 80, 3)), 0, 255).astype(np.uint8) for _ in range(5)]
         denoised = temporal_denoise(noisy_frames)
         self.assertLess(float(denoised.std()), float(noisy_frames[0].std()))
 
-        # 暗部渐变经软件 Mertens HDR 增强后，亮度与边缘对比应显著恢复
         grad_dark = np.tile(np.linspace(15, 65, 160, dtype=np.uint8), (120, 1))
         grad_bgr = np.stack([grad_dark, grad_dark, grad_dark], axis=-1)
         enhanced, stats = software_hdr_enhance(grad_bgr)

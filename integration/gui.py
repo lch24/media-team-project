@@ -15,7 +15,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -71,11 +73,11 @@ STRESS_MODES = [
 ]
 
 QUICK_QUERIES = [
-    ("黄色的猫", "请抓取黄色的猫"),
-    ("红苹果", "红苹果"),
-    ("粉色的花", "粉色的花"),
-    ("白猫(错色测试)", "白猫"),
-    ("shoe(歧义测试)", "shoe"),
+    ("黄猫→binA", "把黄色的猫放到A桶"),
+    ("红苹果→binB", "红苹果放进binB"),
+    ("dog→binC", "put the dog into binC"),
+    ("白猫(错色)", "白猫"),
+    ("shoe(歧义)", "shoe"),
     ("human(安全拦截)", "a photo of a human"),
 ]
 
@@ -139,6 +141,7 @@ class GraspDemoGUI:
         self.cfg = load_integration_config(config_path)
         self.out_dir = REPO_ROOT / self.cfg.get("output_dir", "integration/outputs") / "gui"
         self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.runtime_log_path = self.out_dir / "gui_runtime.log"
 
         # 状态变量
         self.mode_var = tk.StringVar(value=initial_mode)
@@ -147,8 +150,9 @@ class GraspDemoGUI:
         self.hdr_mode_var = tk.StringVar(value=self.cfg.get("hdr", {}).get("mode", "adaptive"))
         self.mock_arm_var = tk.BooleanVar(value=initial_mock_arm)
         self.hover_only_var = tk.BooleanVar(value=False)
-        self.strict_geo_var = tk.BooleanVar(value=True)
-        self.query_var = tk.StringVar(value="请抓取黄色的猫")
+        self.strict_geo_var = tk.BooleanVar(value=(initial_mode == "live"))
+        self.bin_select_var = tk.StringVar(value="自动")
+        self.query_var = tk.StringVar(value="把黄色的猫放到A桶")
 
         # 运行态对象
         self.pipeline: Optional[GraspPipeline] = None
@@ -282,7 +286,13 @@ class GraspDemoGUI:
         # 现场相机连接按钮（live 模式显示）
         self.live_bar = tk.Frame(row1, bg=BG_CARD)
         self.btn_connect = self._make_btn(self.live_bar, "连接双目相机", self._toggle_live_cameras, bg=ACCENT_BLUE, font_size=10, bold=True)
-        self.btn_connect.pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_connect.pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(self.live_bar, "恢复实时画面", self._resume_live_preview, bg="#334155", font_size=10, bold=True).pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_aruco_test = self._make_btn(
+            self.live_bar, "测试:吸左上角二维码", self._on_test_aruco_clicked,
+            bg="#0d9488", fg="#ffffff", font_size=10, bold=True,
+        )
+        self.btn_aruco_test.pack(side=tk.LEFT, padx=(0, 8))
 
         # 右侧 CLIP 模型就绪状态灯（放在第一行最右，保证小屏也完整可见）
         self.clip_badge = tk.Label(row1, text="● CLIP 加载中...", bg="#3b2f14", fg="#fbbf24",
@@ -302,6 +312,9 @@ class GraspDemoGUI:
                         command=self._on_arm_mode_changed).pack(side=tk.LEFT, padx=6)
         ttk.Checkbutton(row2, text="仅悬停不下压", variable=self.hover_only_var).pack(side=tk.LEFT, padx=6)
         ttk.Checkbutton(row2, text="严格双目校验（射线+桌面高度+跨视角外观）", variable=self.strict_geo_var).pack(side=tk.LEFT, padx=6)
+
+        self._make_btn(row2, "停放避让(binD)", self._on_park_clicked, bg="#334155", font_size=10, bold=True).pack(side=tk.RIGHT, padx=(6, 0))
+        self._make_btn(row2, "打开直线校准工具", self._on_open_teleop, bg="#7c3aed", font_size=10, bold=True).pack(side=tk.RIGHT, padx=4)
 
         # 2. 主体区：左侧画面 + 控制，右侧详情面板
         body = tk.Frame(self.root, bg=BG_MAIN)
@@ -339,6 +352,16 @@ class GraspDemoGUI:
         )
         self.query_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 8), ipady=5)
         self.query_entry.bind("<Return>", lambda _e: self._on_detect_clicked())
+
+        tk.Label(in_row, text="投放箱：", bg=BG_CARD, fg=FG_MUTED, font=("Helvetica", 11)).pack(side=tk.LEFT)
+        bin_cb = ttk.Combobox(
+            in_row,
+            textvariable=self.bin_select_var,
+            values=["自动", "binA", "binB", "binC", "binD"],
+            width=6,
+            state="readonly",
+        )
+        bin_cb.pack(side=tk.LEFT, padx=(2, 8))
 
         self.btn_detect = self._make_btn(in_row, "1. 识别定位", self._on_detect_clicked, bg=ACCENT_GREEN, fg="#081a0e", bold=True)
         self.btn_detect.pack(side=tk.LEFT, padx=3)
@@ -454,16 +477,24 @@ class GraspDemoGUI:
 
     def _append_log(self, msg: str) -> None:
         stamp = time.strftime("%H:%M:%S")
+        line = f"[{stamp}] {msg}\n"
         self.log_box.configure(state=tk.NORMAL)
-        self.log_box.insert(tk.END, f"[{stamp}] {msg}\n")
+        self.log_box.insert(tk.END, line)
         self.log_box.see(tk.END)
         self.log_box.configure(state=tk.DISABLED)
+        try:
+            with self.runtime_log_path.open("a", encoding="utf-8") as f:
+                f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+        except Exception:
+            pass
 
     def _set_busy(self, is_busy: bool, hint: str = "") -> None:
         self.busy = is_busy
         st = tk.DISABLED if is_busy else tk.NORMAL
         self.btn_detect.configure(state=st)
         self.btn_retry.configure(state=st)
+        if hasattr(self, "btn_aruco_test"):
+            self.btn_aruco_test.configure(state=st)
         if is_busy:
             self.btn_exec.configure(state=tk.DISABLED)
             if hint:
@@ -494,6 +525,7 @@ class GraspDemoGUI:
             try:
                 pipe = GraspPipeline(
                     self.cfg,
+                    runtime_mode=self.mode_var.get(),
                     mock_arm=self.mock_arm_var.get(),
                     log_path=self.out_dir / "gui_events.jsonl",
                 )
@@ -525,12 +557,17 @@ class GraspDemoGUI:
 
     def _on_mode_changed(self) -> None:
         self._sync_mode_bars()
-        if self.mode_var.get() == "offline":
+        mode = self.mode_var.get()
+        if self.pipeline is not None:
+            self.pipeline.set_runtime_mode(mode)
+        if mode == "offline":
+            self.strict_geo_var.set(False)
             self._disconnect_cameras()
             self._load_offline_preview()
-            self._append_log("已切换为离线样图模式。")
+            self._append_log("已切换为离线样图模式（vision/blocks.json + 1080p 样图）。")
         else:
-            self._append_log("已切换为现场双目相机模式，请点击顶部“连接双目相机”。")
+            self.strict_geo_var.set(True)
+            self._append_log("已切换为现场双目模式（main/profiles.json 640×480 + 严格双目校验），请点击“连接双目相机”。")
 
     def _on_stress_changed(self, _event=None) -> None:
         disp = self.stress_display_var.get()
@@ -545,15 +582,21 @@ class GraspDemoGUI:
             return
         from .arm_wrapper import MockArmController, RealArmController
 
-        ori = self.pipeline.model0.orientation or [177.0, 0.0, -94.0]
+        ori = self.pipeline.model0.orientation or [-179.12, 1.1, 66.8]
         if self.mock_arm_var.get():
-            self.pipeline.arm = MockArmController(self.cfg.get("arm", {}), ori)
+            self.pipeline.arm = MockArmController(
+                self.cfg.get("arm", {}), ori,
+                tool_path=self.pipeline.tool_path, bins_path=self.pipeline.bins_path,
+            )
             self.pipeline.mock_arm = True
             self._append_log("机械臂已切换为【模拟模式 (Mock)】（不连串口，安全演示）。")
         else:
-            self.pipeline.arm = RealArmController(self.cfg.get("arm", {}), ori)
+            self.pipeline.arm = RealArmController(
+                self.cfg.get("arm", {}), ori,
+                tool_path=self.pipeline.tool_path, bins_path=self.pipeline.bins_path,
+            )
             self.pipeline.mock_arm = False
-            self._append_log("机械臂已切换为【真机模式】！执行抓取前请确保桌面清空、手远离运动范围。")
+            self._append_log("机械臂已切换为【真机模式】（已加载 tool_xy.json 与 bins.json）！请先确认安全。")
 
     def _get_offline_pair(self) -> tuple[np.ndarray, np.ndarray, Optional[list[np.ndarray]], Optional[list[np.ndarray]]]:
         s = int(self.scene_var.get())
@@ -666,22 +709,29 @@ class GraspDemoGUI:
             self.hardware_hdr_fn = None
         self.btn_connect.configure(text="连接双目相机", bg=ACCENT_BLUE)
 
+    def _resume_live_preview(self) -> None:
+        self.live_preview_paused = False
+        self._append_log("已恢复双目实时画面预览。")
+
     def _live_preview_tick(self) -> None:
         if self.mode_var.get() == "live" and self.live_connected and not self.busy and not self.live_preview_paused:
-            f0 = f1 = None
-            with self.cam_lock:
-                if self.cap0 is not None and self.cap1 is not None:
-                    ok0, t0 = self.cap0.read()
-                    ok1, t1 = self.cap1.read()
-                    if ok0 and ok1 and t0 is not None and t1 is not None:
-                        f0, f1 = t0, t1
-            if f0 is not None and f1 is not None:
-                tw, th = 640, max(1, int(round(f0.shape[0] * 640 / max(1, f0.shape[1]))))
-                l_img = cv2.resize(f0, (tw, th))
-                r_img = cv2.resize(f1, (tw, th))
-                cv2.putText(l_img, "CAM0 LIVE", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, ACCENT_GREEN, 2)
-                cv2.putText(r_img, "CAM1 LIVE", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, ACCENT_GREEN, 2)
-                self._display_bgr(cv2.hconcat([l_img, r_img]))
+            try:
+                f0 = f1 = None
+                with self.cam_lock:
+                    if self.cap0 is not None and self.cap1 is not None:
+                        ok0, t0 = self.cap0.read()
+                        ok1, t1 = self.cap1.read()
+                        if ok0 and ok1 and t0 is not None and t1 is not None:
+                            f0, f1 = t0, t1
+                if f0 is not None and f1 is not None:
+                    tw, th = 640, max(1, int(round(f0.shape[0] * 640 / max(1, f0.shape[1]))))
+                    l_img = cv2.resize(f0, (tw, th))
+                    r_img = cv2.resize(f1, (tw, th))
+                    cv2.putText(l_img, "CAM0 LIVE", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (40, 220, 40), 2, cv2.LINE_AA)
+                    cv2.putText(r_img, "CAM1 LIVE", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (40, 220, 40), 2, cv2.LINE_AA)
+                    self._display_bgr(cv2.hconcat([l_img, r_img]))
+            except Exception as exc:
+                self._append_log(f"[预览异常] {exc}")
         self.root.after(80, self._live_preview_tick)
 
     # ------------------------------------------------------------------ 识别与执行动作
@@ -706,6 +756,8 @@ class GraspDemoGUI:
 
         hdr_mode = self.hdr_mode_var.get()
         enforce_geo = bool(self.strict_geo_var.get())
+        sel_bin = self.bin_select_var.get()
+        bin_override = None if sel_bin == "自动" else sel_bin
 
         def worker():
             try:
@@ -715,6 +767,7 @@ class GraspDemoGUI:
                         f0,
                         f1,
                         query,
+                        bin_override=bin_override,
                         execute_arm=False,
                         enforce_geometry=enforce_geo,
                         hdr_mode=hdr_mode,
@@ -739,6 +792,7 @@ class GraspDemoGUI:
                     res, disp0, disp1 = self.pipeline.run_with_retry(
                         grab_pair,
                         query,
+                        bin_override=bin_override,
                         execute_arm=False,
                         enforce_geometry=enforce_geo,
                         hdr_mode=hdr_mode,
@@ -778,26 +832,32 @@ class GraspDemoGUI:
             return
 
         hover_only = bool(self.hover_only_var.get())
-        action_name = "仅悬停" if hover_only else "完整抓取并放置"
+        action_name = "仅悬停" if hover_only else f"完整抓取并投入 {self.last_result.target_bin}"
         mode_tag = "模拟机械臂" if self.pipeline.mock_arm else "真机机械臂"
+        flange_txt = (
+            f"({self.last_result.target_flange_xy[0]:.1f}, {self.last_result.target_flange_xy[1]:.1f}) mm"
+            if self.last_result.target_flange_xy else "-"
+        )
         if not self.pipeline.mock_arm:
             if not messagebox.askyesno(
                 "真机动作确认",
                 f"即将在【真机】上执行：{action_name}\n"
-                f"目标坐标 Q = ({st.point_xyz_mm[0]:.1f}, {st.point_xyz_mm[1]:.1f}, {st.point_xyz_mm[2]:.1f}) mm\n"
-                f"射线误差 gap = {st.ray_gap_mm:.2f} mm\n\n"
+                f"三角化坐标 Q = ({st.point_xyz_mm[0]:.1f}, {st.point_xyz_mm[1]:.1f}, {st.point_xyz_mm[2]:.1f}) mm\n"
+                f"扣减吸盘偏心后法兰目标 = {flange_txt}\n"
+                f"目标箱子 = {self.last_result.target_bin}   |   射线误差 gap = {st.ray_gap_mm:.2f} mm\n\n"
                 "请确认两路绿色十字对准同一目标且桌面周围安全！是否继续？",
             ):
                 return
 
         self._set_busy(True, f"正在执行 ({mode_tag} · {action_name}) ...")
-        self._append_log(f"启动机械臂：{mode_tag} {action_name} -> Q={[round(v, 1) for v in st.point_xyz_mm]}")
+        self._append_log(f"启动机械臂：{mode_tag} {action_name} -> Q={[round(v, 1) for v in st.point_xyz_mm]}, flange={flange_txt}")
 
         point = st.point_xyz_mm
+        target_bin = self.last_result.target_bin
 
         def worker():
             try:
-                arm_res = self.pipeline.arm.pick_and_place(point, hover_only=hover_only)
+                arm_res = self.pipeline.arm.pick_and_place(point, bin_name=target_bin, hover_only=hover_only)
                 self._post(self._on_exec_done, arm_res, None)
             except Exception as exc:
                 self._post(self._on_exec_done, None, str(exc))
@@ -818,6 +878,11 @@ class GraspDemoGUI:
             self.last_result.timings.total_ms += self.last_result.timings.arm_ms
             self.last_result.status = "executed:ok" if arm_res.success else f"arm_failed:{arm_res.stage}"
             self._update_inspector(self.last_result)
+            try:
+                if self.pipeline is not None:
+                    self.pipeline._log(self.last_result)
+            except Exception:
+                pass
 
         self._set_busy(False)
         if arm_res.success:
@@ -826,6 +891,155 @@ class GraspDemoGUI:
         else:
             self.status_pill.configure(text=f"执行失败 ({arm_res.stage})", bg="#451218", fg=ACCENT_RED)
             self._append_log(f"[失败] code={arm_res.error_code}, msg={arm_res.message}")
+
+    def _on_test_aruco_clicked(self) -> None:
+        """诊断测试：实时检测左上角 ArUco #1，先关泵慢下压直到贴住表面后再开泵，记录完整 Z 轴日志。"""
+        if self.busy or self.pipeline is None:
+            return
+        if self.mode_var.get() != "live" or not self.live_connected:
+            messagebox.showwarning("未连接现场相机", "请先切换到 live 模式并点击“连接双目相机”。")
+            return
+
+        # 抓拍一帧双目图像并检测 ArUco #1
+        f0 = f1 = None
+        with self.cam_lock:
+            if self.cap0 is not None and self.cap1 is not None:
+                for _ in range(5):
+                    ok0, rf0 = self.cap0.read()
+                    ok1, rf1 = self.cap1.read()
+                    if ok0 and ok1 and rf0 is not None and rf1 is not None:
+                        f0, f1 = rf0, rf1
+                        break
+                    time.sleep(0.03)
+        if f0 is None or f1 is None:
+            messagebox.showerror("读取失败", "未能从双目相机读取画面。")
+            return
+
+        try:
+            from calibration import detect_aruco_markers
+            from stereo import triangulate
+
+            a0 = {m["id"]: m for m in detect_aruco_markers(f0)}
+            a1 = {m["id"]: m for m in detect_aruco_markers(f1)}
+            if 1 not in a0 or 1 not in a1:
+                messagebox.showwarning(
+                    "未检测到左上角二维码",
+                    f"需要两路相机同时看到 ArUco #1！\n当前检测到：CAM0={sorted(a0.keys())}，CAM1={sorted(a1.keys())}\n"
+                    "请确认左上角二维码没有被机械臂或物块遮挡。",
+                )
+                return
+
+            p0 = a0[1]["center"]
+            p1 = a1[1]["center"]
+            q, gap, ang = triangulate(self.pipeline.model0, p0, self.pipeline.model1, p1)
+            q_list = [float(v) for v in q]
+        except Exception as exc:
+            self._append_log(f"[ArUco检测失败] {exc}")
+            messagebox.showerror("ArUco检测失败", str(exc))
+            return
+
+        # 在画面上标注出 ArUco #1 中心供人工核对
+        self.live_preview_paused = True
+        v0, v1 = f0.copy(), f1.copy()
+        for img, pt, tag in ((v0, p0, "CAM0 ArUco#1"), (v1, p1, "CAM1 ArUco#1")):
+            cx, cy = int(round(pt[0])), int(round(pt[1]))
+            cv2.drawMarker(img, (cx, cy), (0, 255, 0), cv2.MARKER_CROSS, 28, 2)
+            cv2.putText(img, f"{tag} ({cx},{cy})", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2, cv2.LINE_AA)
+        self._display_bgr(cv2.hconcat([v0, v1]))
+
+        from .arm_wrapper import load_tool_offset
+
+        dx, dy, _ = load_tool_offset(self.pipeline.tool_path)
+        flange_xy = [q_list[0] - dx, q_list[1] - dy]
+        mode_tag = "模拟机械臂(Mock)" if self.pipeline.mock_arm else "真机机械臂"
+        self._append_log(
+            f"[ArUco#1定位] p0=({p0[0]:.1f},{p0[1]:.1f}) p1=({p1[0]:.1f},{p1[1]:.1f}) "
+            f"-> Q=({q_list[0]:.1f},{q_list[1]:.1f},{q_list[2]:.1f}), gap={gap:.2f}mm, "
+            f"法兰目标=({flange_xy[0]:.1f},{flange_xy[1]:.1f})"
+        )
+
+        if not self.pipeline.mock_arm:
+            if not messagebox.askyesno(
+                "确认执行：左上角二维码(ArUco#1) Z轴贴合测试",
+                f"即将在【{mode_tag}】上测试吸左上角二维码（ArUco #1）：\n"
+                f"  三角化 Q = ({q_list[0]:.1f}, {q_list[1]:.1f}, {q_list[2]:.1f}) mm（gap={gap:.2f} mm）\n"
+                f"  目标法兰 XY = ({flange_xy[0]:.1f}, {flange_xy[1]:.1f}) mm（参考实测约 213.8, 61.8）\n\n"
+                "测试流程：\n"
+                "  1. 先【关泵】移动到二维码上方 z=135mm 并对齐 XY；\n"
+                "  2. 保持【关泵】按 1.5mm/步 缓慢下压（下限 74mm），记录每步 Z 轴实际值；\n"
+                "  3. 真正贴住表面后才【开泵吸 2 秒】（方便你肉眼观察吸嘴有没有歪），随后关泵抬起回 binD。\n\n"
+                "请确认二维码上没有杂物、且已关闭「直线校准工具」窗口。是否开始？",
+            ):
+                self.live_preview_paused = False
+                return
+
+        self._set_busy(True, "正在执行 ArUco#1 Z轴贴合诊断测试...")
+
+        def worker():
+            try:
+                arm_res, diag = self.pipeline.arm.probe_and_suck_point(
+                    q_list,
+                    label="ArUco#1",
+                    start_z=135.0,
+                    floor_z=74.0,
+                    step_mm=1.5,
+                    speed=10,
+                    settle_s=0.35,
+                    suck_hold_s=2.0,
+                    log_cb=lambda line: self._post(self._append_log, line),
+                )
+                diag["aruco_px"] = {"cam0": [round(float(p0[0]), 2), round(float(p0[1]), 2)],
+                                    "cam1": [round(float(p1[0]), 2), round(float(p1[1]), 2)]}
+                diag["ray_gap_mm"] = round(float(gap), 3)
+                diag["ray_angle_deg"] = round(float(ang), 2)
+                diag_path = self.out_dir / "aruco_z_test.json"
+                diag_path.write_text(json.dumps(diag, ensure_ascii=False, indent=2), encoding="utf-8")
+                self._post(self._on_aruco_test_done, arm_res, diag_path, None)
+            except Exception as exc:
+                self._post(self._on_aruco_test_done, None, None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_aruco_test_done(self, arm_res, diag_path, err: Optional[str]) -> None:
+        self.live_preview_paused = False
+        self._set_busy(False)
+        if err is not None or arm_res is None:
+            self.status_pill.configure(text="ArUco测试异常", bg="#451218", fg=ACCENT_RED)
+            self._append_log(f"[ArUco测试异常] {err}")
+            return
+        if arm_res.success:
+            self.status_pill.configure(text="ArUco Z轴诊断完成", bg="#123524", fg=ACCENT_GREEN)
+            self._append_log(f"[ArUco测试完成] {arm_res.message}")
+        else:
+            self.status_pill.configure(text=f"ArUco测试未贴合 ({arm_res.stage})", bg="#451218", fg=ACCENT_RED)
+            self._append_log(f"[ArUco测试结果] code={arm_res.error_code}, {arm_res.message}")
+        if diag_path is not None:
+            self._append_log(f"[诊断日志已保存] {diag_path}")
+
+    def _on_park_clicked(self) -> None:
+        if self.busy or self.pipeline is None:
+            return
+        self._set_busy(True, "正在移到 binD 上方安全停放位...")
+        self._append_log("执行停放避让（binD 上方，不挡相机）...")
+
+        def worker():
+            try:
+                r = self.pipeline.arm.move_to_away()
+                self._post(self._append_log, f"[停放] {r.message}")
+                self._post(self._set_busy, False)
+                self._post(self.status_pill.configure, text="已停放到 binD 上方（不挡相机）", bg="#123524", fg=ACCENT_GREEN)
+            except Exception as exc:
+                self._post(self._append_log, f"[停放异常] {exc}")
+                self._post(self._set_busy, False)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_open_teleop(self) -> None:
+        self._append_log("正在启动独立窗口【笛卡尔直线遥操 & 4箱子校准工具】...")
+        try:
+            subprocess.Popen([sys.executable, "-m", "integration.teleop_xyz"], cwd=str(REPO_ROOT))
+        except Exception as exc:
+            self._append_log(f"[启动校准工具失败] {exc}")
 
     def _on_emergency_stop(self) -> None:
         self._append_log("[急停] 触发安全急停，尝试关泵泄压并回安全位...")
@@ -877,9 +1091,14 @@ class GraspDemoGUI:
         self.reason_label.configure(text=cn_desc)
 
         label = res.clip_0.get("label") or res.clip_1.get("label") or "-"
+        bin_str = res.target_bin or "-"
         q_str = (
             f"({st.point_xyz_mm[0]:.1f}, {st.point_xyz_mm[1]:.1f}, {st.point_xyz_mm[2]:.1f}) mm"
             if st.point_xyz_mm is not None else "-"
+        )
+        flange_str = (
+            f"({res.target_flange_xy[0]:.1f}, {res.target_flange_xy[1]:.1f}) mm"
+            if res.target_flange_xy is not None else "-"
         )
         gap_str = f"{st.ray_gap_mm:.2f} mm" if st.ray_gap_mm is not None else "-"
         ang_str = f"{st.angle_deg:.1f}°" if st.angle_deg is not None else "-"
@@ -889,8 +1108,9 @@ class GraspDemoGUI:
         t = res.timings
         self.metrics_text.configure(
             text=(
-                f"目标标签：{label}\n"
+                f"目标：{label}  ->  投放箱：{bin_str}\n"
                 f"3D 坐标 Q：{q_str}\n"
+                f"法兰目标 (Q-tool)：{flange_str}\n"
                 f"射线误差 gap：{gap_str}   夹角：{ang_str}\n"
                 f"安全工作区：{ws_str}   跨视角相似：{cv_str}\n"
                 f"HDR 状态：{hdr_str}\n"
