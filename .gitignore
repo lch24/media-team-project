@@ -8,3 +8,13 @@ Thumbs.db
 
 # IDE
 .vscode/
+
+# Runtime outputs / debug images
+control/data/debug/
+control/data/camera_check/
+control/data/camera_scan/
+control/data/backup_*/
+control/data/tool_xy.json.bak
+control/data/tool_xy_bad_*.json
+main/_debug/
+main/last_target.json

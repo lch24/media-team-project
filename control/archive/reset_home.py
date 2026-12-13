@@ -28,6 +28,8 @@ import time
 
 from pymycobot.mycobot280 import MyCobot280
 
+from serial_port import find_arm_port
+
 
 def read_angles(mc):
     a = mc.get_angles()
@@ -41,7 +43,8 @@ def read_angles(mc):
 
 def main():
     parser = argparse.ArgumentParser(description="复位到关节零位（home）")
-    parser.add_argument("--port", default="COM5", help="机械臂串口，默认 COM5")
+    parser.add_argument("--port", default=find_arm_port() or "COM6",
+                        help="机械臂串口，默认自动识别")
     parser.add_argument("--baud", type=int, default=115200, help="波特率，默认 115200")
     parser.add_argument("--speed", type=int, default=20, help="速度 1-100，默认 20")
     parser.add_argument("--timeout", type=float, default=30.0, help="等待秒数，默认 30")

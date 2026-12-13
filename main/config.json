@@ -1,0 +1,9 @@
+{
+  "camera_indices": [0, 1],
+  "width": 640,
+  "height": 480,
+  "profiles": "profiles.json",
+  "clip_config": "clip_config.json",
+  "max_ray_gap_mm": 15.0,
+  "output": "last_target.json"
+}
