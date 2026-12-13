@@ -1,32 +1,85 @@
 # -*- coding: utf-8 -*-
-"""端到端主控流水线：自适应 HDR -> vision -> clip_match -> stereo_matcher -> arm_wrapper。
+"""端到端主控流水线：指令分箱解析 -> 自适应 HDR -> vision -> clip_match -> 三重双目校验 -> 机械臂抓放。
 
-提供：
-  - 单次快照推理 run_once(frame0, frame1, instruction, ...)
-  - 两级自适应 HDR 兜底：正常光照走原图极速路径；检测到过暗/过曝或视觉匹配失败时，
-    自动启用硬件多曝光 HDR 或软件多帧降噪 + Mertens 虚拟曝光融合并重算
-  - 带重试的鲁棒运行 run_with_retry(grab_fn, instruction, ...)
-  - 全链路分阶段耗时统计（hdr / detect / match / stereo / arm / total）
-  - JSONL 结构化运行日志记录（便于实验分析与写课程报告）
+已完全对齐最新实机架构：
+  - offline 模式：使用 vision/blocks.json (A/B) + clip_match/config.json (min_score=0.280)
+  - live 模式：使用 main/profiles.json (cam0/cam1, 640x480) + main/clip_config.json (min_score=0.235)
+  - 支持中英文选箱指令（如 "put the dog into binA" / "把黄色的猫放到B桶"）
+  - 机械臂执行自动扣减 control/data/tool_xy.json 偏心，并投放至 control/data/bins.json 对应箱子
 """
 
 from __future__ import annotations
 
 import json
+import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Tuple
 
 from clip_match import ClipMatcher
+from clip_match.prompts import load_config as load_clip_config
 from control.calibration import CameraModel
 from vision.blocks import detect, load_profile
 
-from .arm_wrapper import ArmActionResult, MockArmController, RealArmController
+from .arm_wrapper import (
+    ArmActionResult,
+    MockArmController,
+    RealArmController,
+    load_tool_offset,
+)
 from .hdr import assess_exposure, software_hdr_enhance
 from .stereo_matcher import HARD_BLOCK_REASONS, StereoMatchResult, match_stereo_candidates
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+CONTROL_DIR = REPO_ROOT / "control"
+if str(CONTROL_DIR) not in sys.path:
+    sys.path.insert(0, str(CONTROL_DIR))
+
+from bins import parse_command as _parse_en_bin_command
+
+_CN_BIN_RE = re.compile(
+    r"(?:放[到入进在]?|投[放]?[到入进]?|扔[到入进]?|移[动]?[到至]?|去|进)?\s*(?:bin\s*|垃圾桶\s*|箱子?\s*|桶\s*)?([a-dA-D])\s*(?:号)?(?:垃圾桶|箱子|箱|桶)(?:里|中|内)?",
+    re.IGNORECASE,
+)
+_CN_BIN_WORD_RE = re.compile(r"(?:放[到入进在]?|投[放]?[到入进]?|扔[到入进]?|去|进)\s*bin\s*([a-dA-D])\b", re.IGNORECASE)
+_UNSAFE_OR_NEG_RE = re.compile(
+    r"\b(?:humans?|persons?|people|men|man|women|woman|boys?|girls?|child|children|baby|hands?|faces?|not|never|stop|except|without|don['’]?t)\b|人|男孩|女孩|孩子|儿童|小孩|婴儿|手(?!表)|脸|不要|别抓|停止|除了",
+    re.IGNORECASE,
+)
+
+
+def parse_instruction_and_bin(text: str, default_bin: Optional[str] = None) -> tuple[str, Optional[str]]:
+    """把中英文指令拆成 (给 CLIP 的物体描述, 目标箱子 binA..binD)。
+
+    安全词与否定词原样保留，确保 clip_match 的安全拦截规则 100% 生效。
+    """
+    raw = " ".join((text or "").strip().split())
+    if not raw or _UNSAFE_OR_NEG_RE.search(raw):
+        return raw, default_bin
+
+    # 1. 中文选箱句式（如“把黄色的猫放到A桶”“抓红苹果放进binB”）
+    if re.search(r"[\u4e00-\u9fff]", raw):
+        m = _CN_BIN_WORD_RE.search(raw) or _CN_BIN_RE.search(raw)
+        if m:
+            bin_name = f"bin{m.group(1).upper()}"
+            obj = (raw[:m.start()] + " " + raw[m.end():]).strip(" ，。,.!！?")
+            obj = re.sub(r"(?:然后|并|再)?(?:放[到入进在]?|投[放]?|扔[到入进]?)$", "", obj).strip(" ，。,.!！?")
+            return obj or raw, bin_name
+        # 兜底支持中英混输结尾带 "binA"
+        m2 = re.search(r"\bbin\s*([a-dA-D])\b", raw, re.IGNORECASE)
+        if m2:
+            bin_name = f"bin{m2.group(1).upper()}"
+            obj = re.sub(r"\bbin\s*[a-dA-D]\b", "", raw, flags=re.IGNORECASE).strip(" ，。,.!！?")
+            return obj or raw, bin_name
+        return raw, default_bin
+
+    # 2. 英文句式直接复用队友 control/bins.py 的 parse_command
+    obj, bin_name = _parse_en_bin_command(raw)
+    if bin_name is None:
+        return raw, default_bin
+    return obj, bin_name
 
 
 def load_integration_config(path: Optional[str | Path] = None) -> dict[str, Any]:
@@ -62,6 +115,8 @@ class PipelineTimings:
 @dataclass
 class PipelineResult:
     instruction: str
+    object_query: str
+    target_bin: Optional[str]
     frame_id: int
     attempts: int
     candidates_0: list[dict[str, Any]]
@@ -72,6 +127,7 @@ class PipelineResult:
     arm: Optional[ArmActionResult]
     timings: PipelineTimings
     status: str
+    target_flange_xy: Optional[Tuple[float, float]] = None
     hdr_used: bool = False
     hdr_mode: str = "none"
     exposure_0: Optional[dict[str, Any]] = None
@@ -84,6 +140,9 @@ class PipelineResult:
         return {
             "timestamp": self.timestamp,
             "instruction": self.instruction,
+            "object_query": self.object_query,
+            "target_bin": self.target_bin,
+            "target_flange_xy": [round(v, 2) for v in self.target_flange_xy] if self.target_flange_xy else None,
             "frame_id": self.frame_id,
             "attempts": self.attempts,
             "status": self.status,
@@ -100,13 +159,14 @@ class PipelineResult:
 
 
 class GraspPipeline:
-    """整合自适应 HDR、视觉检测、CLIP 语义匹配、双目几何校验与机械臂执行的统一入口。"""
+    """整合指令分箱、自适应 HDR、视觉检测、CLIP 匹配、三重双目校验与实机抓取的统一入口。"""
 
     def __init__(
         self,
         config: Optional[dict[str, Any]] = None,
         *,
         config_path: Optional[str | Path] = None,
+        runtime_mode: str = "offline",
         mock_arm: bool = True,
         matcher: Optional[ClipMatcher] = None,
         device: Optional[str] = None,
@@ -114,24 +174,48 @@ class GraspPipeline:
         log_path: Optional[str | Path] = None,
     ):
         self.cfg = dict(config) if config is not None else load_integration_config(config_path)
-        self.views = tuple(self.cfg.get("views", ["A", "B"]))
-        self.profiles = {v: load_profile(v) for v in self.views}
+        self.runtime_mode = runtime_mode
 
         cal_cfg = self.cfg.get("calibration", {})
         self.model0 = CameraModel.load(str(_resolve_repo_path(cal_cfg.get("cam0", "control/data/dual_cam0.json"))))
         self.model1 = CameraModel.load(str(_resolve_repo_path(cal_cfg.get("cam1", "control/data/dual_cam1.json"))))
+        self.tool_path = _resolve_repo_path(cal_cfg.get("tool_xy", "control/data/tool_xy.json"))
+        self.bins_path = _resolve_repo_path(cal_cfg.get("bins", "control/data/bins.json"))
 
-        self.matcher = matcher or ClipMatcher(weights=weights, device=device)
-        orientation = self.model0.orientation or [177.0, 0.0, -94.0]
+        mode_cfg = self.cfg.get(runtime_mode, {})
+        clip_cfg_path = _resolve_repo_path(mode_cfg.get("clip_config_path", "clip_match/config.json"))
+        self.matcher = matcher or ClipMatcher(config=clip_cfg_path, weights=weights, device=device)
+
+        self.views: tuple[str, str] = ("A", "B")
+        self.profiles: dict[str, dict[str, Any]] = {}
+        self.set_runtime_mode(runtime_mode, reload_clip_cfg=False)
+
+        _, _, tool_ori = load_tool_offset(self.tool_path)
         arm_cfg = self.cfg.get("arm", {})
-        self.arm = MockArmController(arm_cfg, orientation) if mock_arm else RealArmController(arm_cfg, orientation)
+        if mock_arm:
+            self.arm = MockArmController(arm_cfg, tool_ori, tool_path=self.tool_path, bins_path=self.bins_path)
+        else:
+            self.arm = RealArmController(arm_cfg, tool_ori, tool_path=self.tool_path, bins_path=self.bins_path)
         self.mock_arm = mock_arm
 
         self._frame_id = 0
         self.log_path = Path(log_path) if log_path is not None else None
 
+    def set_runtime_mode(self, mode: str, *, reload_clip_cfg: bool = True) -> None:
+        """在 offline (1080p 样图) 与 live (640x480 实机双目) 间无缝切换配置，无需重载 CLIP 权重。"""
+        self.runtime_mode = mode
+        mode_cfg = self.cfg.get(mode, {})
+        views = mode_cfg.get("views") or self.cfg.get("views", ["A", "B"])
+        self.views = (str(views[0]), str(views[1]))
+        profiles_path = _resolve_repo_path(mode_cfg.get("profiles_path", "vision/blocks.json"))
+        self.profiles = {v: load_profile(v, path=profiles_path) for v in self.views}
+        if reload_clip_cfg:
+            clip_cfg_path = _resolve_repo_path(mode_cfg.get("clip_config_path", "clip_match/config.json"))
+            self.matcher.cfg = load_clip_config(clip_cfg_path)
+            if hasattr(self.matcher, "_text") and hasattr(self.matcher._text, "cache_clear"):
+                self.matcher._text.cache_clear()
+
     def warmup(self) -> float:
-        """预加载 CLIP 模型，返回加载耗时（秒）。"""
         t0 = time.perf_counter()
         self.matcher.warmup()
         return time.perf_counter() - t0
@@ -144,7 +228,6 @@ class GraspPipeline:
             f.write(json.dumps(result.summary_dict(), ensure_ascii=False) + "\n")
 
     def _diagnose_color_conflict(self, cands: list[dict[str, Any]], res: dict[str, Any]) -> None:
-        """当带颜色查询因 low_score/ambiguous 被拒时，补充检查是否实际属于颜色冲突，提升可解释性。"""
         if res.get("matched") or res.get("reason") not in ("low_score", "ambiguous"):
             return
         label = res.get("label") or ""
@@ -182,7 +265,7 @@ class GraspPipeline:
         self,
         f0: Any,
         f1: Any,
-        instruction: str,
+        object_query: str,
         fid: int,
         enforce_geometry: bool,
     ):
@@ -193,14 +276,13 @@ class GraspPipeline:
         detect_ms = (time.perf_counter() - t0) * 1000.0
 
         t1 = time.perf_counter()
-        res0 = self.matcher.match(cands0, instruction)
-        res1 = self.matcher.match(cands1, instruction)
+        res0 = self.matcher.match(cands0, object_query)
+        res1 = self.matcher.match(cands1, object_query)
         self._diagnose_color_conflict(cands0, res0)
         self._diagnose_color_conflict(cands1, res1)
         match_ms = (time.perf_counter() - t1) * 1000.0
 
         t2 = time.perf_counter()
-        # 计算两路前 K 名候选图块之间的跨视角 CLIP 外观相似度（防不同物块在极线上产生空中假交点）
         cv_sim_map = None
         if cands0 and cands1 and (res0.get("matched") or res1.get("matched")) and self.matcher.encoder is not None:
             top_k = max(3, int(self.cfg.get("stereo", {}).get("recovery_top_k", 3)))
@@ -213,7 +295,6 @@ class GraspPipeline:
             sub0 = [c for c in cands0 if c["id"] in ids0]
             sub1 = [c for c in cands1 if c["id"] in ids1]
             if sub0 and sub1:
-                # 两路俯视相机朝向基本一致，单视角 0° 编码即可快速比对外观（比 4 旋转快 4 倍）
                 emb0 = self.matcher.encoder.images([c["crop"] for c in sub0], [0])
                 emb1 = self.matcher.encoder.images([c["crop"] for c in sub1], [0])
                 sim_mat = (emb0 @ emb1.T).detach().cpu().tolist()
@@ -272,6 +353,7 @@ class GraspPipeline:
         frame1_bgr: Any,
         instruction: str,
         *,
+        bin_override: Optional[str] = None,
         execute_arm: bool = False,
         hover_only: bool = False,
         enforce_geometry: bool = True,
@@ -282,11 +364,15 @@ class GraspPipeline:
         burst1: Optional[Sequence[Any]] = None,
         hardware_hdr_fn: Optional[Callable[[], Tuple[Any, Any, str]]] = None,
     ) -> PipelineResult:
-        """对一对同步帧执行一次完整推理（含两级自适应 HDR 兜底与可选机械臂执行）。"""
+        """对一对同步帧执行一次完整推理（含指令分箱、两级自适应 HDR 与可选真机执行）。"""
         t_all = time.perf_counter()
         self._frame_id += 1
         fid = self._frame_id
         v0, v1 = self.views[0], self.views[1]
+
+        default_bin = self.cfg.get("arm", {}).get("default_bin", "binA")
+        object_query, parsed_bin = parse_instruction_and_bin(instruction, default_bin=None)
+        target_bin = bin_override or parsed_bin or default_bin
 
         effective_hdr = (hdr_mode or self.cfg.get("hdr", {}).get("mode", "adaptive")).lower()
         exp0 = assess_exposure(frame0_bgr, roi_norm=self.profiles[v0]["roi"])
@@ -299,34 +385,26 @@ class GraspPipeline:
         used_f0, used_f1 = frame0_bgr, frame1_bgr
 
         if effective_hdr == "always" or (effective_hdr == "adaptive" and (exp0.needs_hdr or exp1.needs_hdr)):
-            # 极端过暗/过曝/高反差或强制 HDR：直接先做 HDR 增强，省去无效原图推理
             used_f0, used_f1, hdr_mode_used, hdr_ms = self._make_hdr_pair(
                 frame0_bgr, frame1_bgr, burst0=burst0, burst1=burst1, hardware_hdr_fn=hardware_hdr_fn
             )
             hdr_used = True
             cands0, cands1, res0, res1, stereo, detect_ms, match_ms, stereo_ms = self._infer_pair(
-                used_f0, used_f1, instruction, fid, enforce_geometry
+                used_f0, used_f1, object_query, fid, enforce_geometry
             )
             if stereo.ok:
                 stereo.notes.append(f"hdr_preemptive({hdr_mode_used})")
         else:
-            # 正常光照快速路径：先用原图跑，保持最低延迟
             cands0, cands1, res0, res1, stereo, detect_ms, match_ms, stereo_ms = self._infer_pair(
-                frame0_bgr, frame1_bgr, instruction, fid, enforce_geometry
+                frame0_bgr, frame1_bgr, object_query, fid, enforce_geometry
             )
-            # 正常光照下仅在漏检（某路未框出候选）时触发 HDR 兜底；
-            # 若两路均已清晰框出方块只是语义不匹配（如搜桌面上没有的白猫），不再白跑 HDR 拖慢耗时
-            if (
-                not stereo.ok
-                and effective_hdr == "adaptive"
-                and stereo.reason == "no_candidates"
-            ):
+            if not stereo.ok and effective_hdr == "adaptive" and stereo.reason == "no_candidates":
                 hf0, hf1, hmode, hms = self._make_hdr_pair(
                     frame0_bgr, frame1_bgr, burst0=burst0, burst1=burst1, hardware_hdr_fn=hardware_hdr_fn
                 )
                 hdr_ms += hms
                 hc0, hc1, hr0, hr1, hst, d2, m2, s2 = self._infer_pair(
-                    hf0, hf1, instruction, fid, enforce_geometry
+                    hf0, hf1, object_query, fid, enforce_geometry
                 )
                 detect_ms += d2
                 match_ms += m2
@@ -338,7 +416,11 @@ class GraspPipeline:
                     hdr_mode_used = hmode
                     stereo.notes.append(f"hdr_fallback_rescued({hmode})")
 
-        # 可选机械臂执行
+        target_flange_xy = None
+        if stereo.point_xyz_mm is not None:
+            dx, dy, _ = load_tool_offset(self.tool_path)
+            target_flange_xy = (float(stereo.point_xyz_mm[0]) - dx, float(stereo.point_xyz_mm[1]) - dy)
+
         arm_res: Optional[ArmActionResult] = None
         arm_ms = 0.0
         if stereo.ok and execute_arm and stereo.point_xyz_mm is not None:
@@ -346,6 +428,7 @@ class GraspPipeline:
             arm_res = self.arm.pick_and_place(
                 stereo.point_xyz_mm,
                 place_pose=place_pose,
+                bin_name=target_bin,
                 hover_only=hover_only,
             )
             arm_ms = (time.perf_counter() - t3) * 1000.0
@@ -360,6 +443,8 @@ class GraspPipeline:
 
         result = PipelineResult(
             instruction=instruction,
+            object_query=object_query,
+            target_bin=target_bin,
             frame_id=fid,
             attempts=attempts,
             candidates_0=cands0,
@@ -377,6 +462,7 @@ class GraspPipeline:
                 total_ms=total_ms,
             ),
             status=status,
+            target_flange_xy=target_flange_xy,
             hdr_used=hdr_used,
             hdr_mode=hdr_mode_used,
             exposure_0=exp0.to_dict(),
@@ -392,6 +478,7 @@ class GraspPipeline:
         grab_pair_fn: Callable[[], Tuple[Any, Any]],
         instruction: str,
         *,
+        bin_override: Optional[str] = None,
         execute_arm: bool = False,
         hover_only: bool = False,
         enforce_geometry: bool = True,
@@ -399,7 +486,6 @@ class GraspPipeline:
         hdr_mode: Optional[str] = None,
         hardware_hdr_fn: Optional[Callable[[], Tuple[Any, Any, str]]] = None,
     ) -> Tuple[PipelineResult, Any, Any]:
-        """带自动重拍重试与自适应多帧 HDR 的鲁棒执行。"""
         rob = self.cfg.get("robustness", {})
         max_retries = max(1, int(rob.get("max_retries", 3)))
         retry_delay = float(rob.get("retry_delay_s", 0.25))
@@ -408,7 +494,6 @@ class GraspPipeline:
         last_res: Optional[PipelineResult] = None
         last_f0 = last_f1 = None
         for attempt in range(1, max_retries + 1):
-            # 第 1 次单帧快抓；若重试则顺手连抓多帧用于时间平均降噪 + HDR 融合
             if attempt == 1:
                 f0, f1 = grab_pair_fn()
                 burst0 = burst1 = None
@@ -425,6 +510,7 @@ class GraspPipeline:
                 f0,
                 f1,
                 instruction,
+                bin_override=bin_override,
                 execute_arm=False,
                 enforce_geometry=enforce_geometry,
                 attempts=attempt,
@@ -440,6 +526,7 @@ class GraspPipeline:
                     arm_res = self.arm.pick_and_place(
                         res.stereo.point_xyz_mm,
                         place_pose=place_pose,
+                        bin_name=res.target_bin,
                         hover_only=hover_only,
                     )
                     res.arm = arm_res

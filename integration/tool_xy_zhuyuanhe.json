@@ -1,0 +1,12 @@
+{
+  "dx": -5.54,
+  "dy": -20.11,
+  "orientation": [
+    177.55,
+    -3.17,
+    149.67
+  ],
+  "ref": "aruco+teleop_xyz",
+  "marker_id": 1,
+  "note": "2026-12-13 22:14 teleop_xyz 联合标定：人工法兰(211.4,56.1,78.6)，ArUco id=1 Q=(205.9,36.0)，tool=Q-flange。"
+}

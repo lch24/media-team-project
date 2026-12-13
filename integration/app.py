@@ -33,7 +33,7 @@ from .visualizer import render_dashboard
 
 
 def open_camera(index: int, width: int, height: int, backend_name: str = "auto", warmup: int = 15):
-    """跨平台打开相机（Windows 优先 DSHOW/MSMF，macOS/Linux 使用默认后端）。"""
+    """跨平台打开相机（Windows 优先 DSHOW/MSMF，macOS 优先 AVFOUNDATION，Linux 使用默认后端）。"""
     backends = []
     if backend_name == "dshow":
         backends = [cv2.CAP_DSHOW]
@@ -41,6 +41,8 @@ def open_camera(index: int, width: int, height: int, backend_name: str = "auto",
         backends = [cv2.CAP_MSMF]
     elif sys.platform.startswith("win"):
         backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
+    elif sys.platform == "darwin":
+        backends = [cv2.CAP_AVFOUNDATION, cv2.CAP_ANY]
     else:
         backends = [cv2.CAP_ANY]
 
@@ -246,7 +248,11 @@ def run_live(args: argparse.Namespace, pipeline: GraspPipeline, out_dir: Path) -
                 if args.no_arm:
                     print("[OK] 已启用 --no-arm，跳过机械臂动作。")
                 else:
-                    arm_res = pipeline.arm.pick_and_place(res.stereo.point_xyz_mm, hover_only=args.hover_only)
+                    arm_res = pipeline.arm.pick_and_place(
+                        res.stereo.point_xyz_mm,
+                        bin_name=res.target_bin,
+                        hover_only=args.hover_only,
+                    )
                     print("[ARM]", json.dumps(arm_res.to_dict(), ensure_ascii=False))
                 instruction = None
     except KeyboardInterrupt:
@@ -290,7 +296,7 @@ def main() -> int:
     out_dir = Path(args.out) if args.out else (REPO_ROOT / cfg.get("output_dir", "integration/outputs"))
     mock_arm = True if (args.mode == "offline" or args.mock_arm) else False
 
-    pipeline = GraspPipeline(cfg, mock_arm=mock_arm, log_path=out_dir / "events.jsonl")
+    pipeline = GraspPipeline(cfg, runtime_mode=args.mode, mock_arm=mock_arm, log_path=out_dir / "events.jsonl")
     if args.mode == "offline":
         return run_offline(args, pipeline, out_dir)
     return run_live(args, pipeline, out_dir)

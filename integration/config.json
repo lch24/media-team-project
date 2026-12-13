@@ -1,29 +1,41 @@
 {
+  "offline": {
+    "views": ["A", "B"],
+    "profiles_path": "vision/blocks.json",
+    "clip_config_path": "clip_match/config.json"
+  },
+  "live": {
+    "views": ["cam0", "cam1"],
+    "profiles_path": "main/profiles.json",
+    "clip_config_path": "main/clip_config.json"
+  },
   "views": ["A", "B"],
   "calibration": {
     "cam0": "control/data/dual_cam0.json",
-    "cam1": "control/data/dual_cam1.json"
+    "cam1": "control/data/dual_cam1.json",
+    "tool_xy": "control/data/tool_xy.json",
+    "bins": "control/data/bins.json"
   },
   "camera": {
-    "cam0_index": null,
-    "cam1_index": null,
-    "width": 1280,
-    "height": 720,
+    "cam0_index": 0,
+    "cam1_index": 1,
+    "width": 640,
+    "height": 480,
     "backend": "auto",
     "warmup_frames": 15
   },
   "stereo": {
-    "max_ray_gap_mm": 10.0,
+    "max_ray_gap_mm": 15.0,
     "min_angle_deg": 5.0,
     "min_cross_view_sim": 0.78,
     "enable_joint_recovery": true,
     "recovery_top_k": 3,
-    "recovery_min_score": 0.25,
-    "recovery_min_avg_score": 0.275,
+    "recovery_min_score": 0.22,
+    "recovery_min_avg_score": 0.25,
     "workspace_bounds": {
-      "x": [105.0, 240.0],
-      "y": [-185.0, -70.0],
-      "z": [-10.0, 85.0]
+      "x": [95.0, 275.0],
+      "y": [-95.0, 100.0],
+      "z": [-60.0, 95.0]
     }
   },
   "robustness": {
@@ -41,31 +53,18 @@
     "clahe_clip": 1.8
   },
   "arm": {
-    "port": "COM5",
+    "port": null,
     "baud": 115200,
-    "away_pose": [213.6, -63.1, 151.4],
-    "hover_z": 180.0,
-    "lift_z": 185.0,
-    "place_pose": [150.0, 120.0, 140.0],
-    "place_pose_note": "现场需与控制同学实测确认放置盒子的安全坐标",
-    "place_hover_z": 185.0,
+    "default_bin": "binA",
+    "park_bin": "binD",
+    "fast_z": 165.0,
+    "pick_floor_z": 100.0,
+    "hover_z": 165.0,
     "speed": 15,
-    "tool_offset": 50.0,
-    "fast_margin": 20.0,
-    "fast_speed": 30,
-    "fast_settle": 1.2,
-    "press_step": 1.0,
-    "press_speed": 6,
-    "press_settle": 0.4,
-    "press_max": 100.0,
-    "z_min": 60.0,
-    "press_ori_tol": 6.0,
-    "press_stall_mm": 2.0,
-    "stall_steps": 2,
+    "max_ori_drift_deg": 10.0,
     "pump_pin": 5,
     "valve_pin": 2,
-    "pump_active": 0,
-    "release_wait_s": 0.5
+    "pump_active": 0
   },
   "output_dir": "integration/outputs"
 }
