@@ -34,13 +34,18 @@ def normalize(text, cfg):
     text = re.sub(r'^(?:(?:a|an|the) )?(?:(?:photo|picture|image) of )?(?:(?:a|an|the) )?', '', text)
     if not re.fullmatch(r"[a-z0-9][a-z0-9 '\-]{0,95}", text) or text in {'a', 'an', 'the', 'pick', 'grab', 'pick up'}:
         return None, 'invalid_prompt'
-    for alias, name in cfg['aliases'].items():
+    for alias, name in sorted(cfg['aliases'].items(), key=lambda item: len(item[0]), reverse=True):
         if text == alias or text.endswith(' ' + alias):
             return text[:-len(alias)] + name, None
     return text, None
 
 
 def prompts(label, cfg):
+    breeds = set(cfg.get('breed_labels', []))
+    color, separator, noun = label.partition(' ')
+    if (label in breeds or (separator and noun in breeds)) and cfg.get('breed_templates'):
+        article = 'an' if label.split()[0][0] in 'aeiou' else 'a'
+        return [template.format(label=label, article=article) for template in cfg['breed_templates']]
     names = [label, *cfg['synonyms'].get(label, [])]
     result = [template.format(label=name, article='an' if name[0] in 'aeiou' else 'a')
               for name in names for template in cfg['templates']]

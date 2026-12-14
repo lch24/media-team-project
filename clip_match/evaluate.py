@@ -50,6 +50,9 @@ def examples(pdf):
         rows = [dict(id=i, crop=page.crop(box), center_px=((box[0]+box[2])//2, (box[1]+box[3])//2))
                 for i, (_, box) in enumerate(blocks)]
         queries = [('a photo of a ' + label, 'positive', i) for i, (label, _) in enumerate(blocks)]
+        if name == 'breeds':
+            queries.extend([('yellow labrador', 'positive', 2), ('yellow dog', 'positive', 2),
+                            ('orange corgi', 'attribute', None), ('yellow husky', 'attribute', None)])
         yield 'slide', name, rows, queries + [(label, 'ambiguous', None) for label in ambiguous]
 
 
@@ -86,9 +89,11 @@ def main():
     matcher = ClipMatcher(args.config)
     if args.baseline:
         matcher.cfg.update(templates=['a photo of {article} {label}.'], synonyms={}, rotations=[0], color_groups=[])
-    batches = list(photos())
+    batches = list(photos()) if (ROOT / 'pictures').is_dir() else []
     if args.pdf:
         batches.extend(examples(args.pdf))
+    if not batches:
+        parser.error('No evaluation images found; provide --pdf or restore the pictures folder')
     records = run(matcher, batches)
     summary = summarize(records)
     print(json.dumps(summary))

@@ -20,9 +20,13 @@ class MatcherTests(unittest.TestCase):
     def test_normalization(self):
         for text, label in [('请抓取黄色的猫。', 'yellow cat'), ('白色的钟表', 'white clock'),
                             ('a photo of an orange cat', 'orange cat'), ('Pick up the burger!', 'hamburger'),
-                            ('a photo of a sailboat', 'sailboat'), ('运动鞋', 'sneaker')]:
+                            ('a photo of a sailboat', 'sailboat'), ('运动鞋', 'sneaker'),
+                            ('请抓取黄色的哈士奇', 'yellow husky'), ('黄色柯基犬', 'yellow corgi'),
+                            ('Siberian Husky', 'husky'), ('yellow huski', 'yellow husky'),
+                            ('pick up a welsh corgi', 'corgi'), ('pembroke welsh corgi', 'corgi')]:
             self.assertEqual(normalize(text, self.cfg), (label, None))
         self.assertIn('a photo of an orange cat.', prompts('yellow cat', self.cfg))
+        self.assertIn('a photo of a husky printed on a cube.', prompts('husky', self.cfg))
 
     def test_prompt_guard_before_model(self):
         matcher = ClipMatcher()

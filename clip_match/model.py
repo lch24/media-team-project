@@ -55,11 +55,13 @@ class Encoder:
         self.tokenize = open_clip.get_tokenizer('ViT-B-32')
 
     @torch.inference_mode()
-    def images(self, crops, rotations):
+    def images(self, crops, rotations, *, return_views=False):
         batch = torch.stack([self.preprocess(crop.convert('RGB')) for crop in crops]).to(self.device)
         views = torch.cat([torch.rot90(batch, angle // 90, (-2, -1)) for angle in rotations])
         vectors = torch.cat([self.model.encode_image(b, normalize=True) for b in views.split(32)])
-        return F.normalize(vectors.view(len(rotations), len(crops), -1).mean(0))
+        vectors = vectors.view(len(rotations), len(crops), -1)
+        average = F.normalize(vectors.mean(0))
+        return (average, vectors) if return_views else average
 
     @torch.inference_mode()
     def text(self, strings):
