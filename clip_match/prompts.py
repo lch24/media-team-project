@@ -19,10 +19,14 @@ def normalize(text, cfg):
     if re.search('[\u4e00-\u9fff]', text):
         noun = re.sub(r'^(?:请)?(?:帮我)?(?:把)?(?:抓取|抓起|拿起|选出|选择|找到|抓|拿|找)?(?:一只|一个|一朵|一张|那只|那个)?', '', text)
         noun = re.sub(r'(?:的)?(?:图片|照片|图案|方块|物块)$', '', noun)
+        if noun in cfg.get('chinese_aliases', {}):
+            return cfg['chinese_aliases'][noun], None
         if noun in cfg['chinese']:
             return cfg['chinese'][noun], None
-        for key, color in cfg['colors'].items():
+        for key, color in sorted(cfg['colors'].items(), key=lambda item: len(item[0]), reverse=True):
             rest = re.sub('^' + re.escape(key) + '色?的?', '', noun)
+            if rest in cfg.get('chinese_aliases', {}):
+                return color + ' ' + cfg['chinese_aliases'][rest].split(' ', 1)[-1], None
             if rest != noun and rest in cfg['chinese']:
                 return color + ' ' + cfg['chinese'][rest], None
         return None, 'unsupported_prompt'
@@ -38,5 +42,12 @@ def normalize(text, cfg):
 
 def prompts(label, cfg):
     names = [label, *cfg['synonyms'].get(label, [])]
-    return [template.format(label=name, article='an' if name[0] in 'aeiou' else 'a')
-            for name in names for template in cfg['templates']]
+    result = [template.format(label=name, article='an' if name[0] in 'aeiou' else 'a')
+              for name in names for template in cfg['templates']]
+    animals = cfg.get('animals', [])
+    for name in names:
+        color, separator, animal = name.partition(' ')
+        if separator and animal in animals:
+            result.extend(template.format(color=color, animal=animal)
+                          for template in cfg.get('animal_attribute_templates', []))
+    return result
