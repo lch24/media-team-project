@@ -54,7 +54,8 @@ def detect(frame_bgr, profile, *, camera_id, frame_id):
     threshold = float(profile["min_score"])
     if not (8 <= side <= min(width, height)) or not (0 < threshold <= 1):
         raise ValueError("Check side_fraction and min_score in the camera profile")
-    pad = int(np.ceil(side * 0.8))
+    radii = tuple(int(v) for v in profile.get("radii", (13, 14, 15)))
+    pad = int(np.ceil(side * max(0.8, max(radii) / 14.0 * 0.8)))
     x, y, w, h = cv2.boundingRect(roi)
     x0, y0 = max(0, x-pad), max(0, y-pad)
     patch = frame_bgr[y0:min(height, y+h+pad), x0:min(width, x+w+pad)]
@@ -68,14 +69,15 @@ def detect(frame_bgr, profile, *, camera_id, frame_id):
 
     ph, pw = gray.shape
     proposals = []
-    for angle in range(-40, 41, 10):
+    step = int(profile.get("angle_step", 10))
+    for angle in range(-40, 46, step):
         matrix = cv2.getRotationMatrix2D((pw/2, ph/2), angle, 1)
         rw, rh = np.ceil(np.abs(matrix[:, :2]) @ [pw, ph]).astype(int)
         matrix[:, 2] += [(rw-pw)/2, (rh-ph)/2]
         rotated = cv2.warpAffine(gray, matrix, (int(rw), int(rh)), borderMode=cv2.BORDER_REPLICATE)
         v, h_edge = _edge_scores(rotated)
         inverse = cv2.invertAffineTransform(matrix)
-        for r in (13, 14, 15):
+        for r in radii:
             if min(rw, rh) <= 2*r:
                 continue
             for cx, cy, score in _square_peaks(v, h_edge, r, threshold):
@@ -116,3 +118,11 @@ def detect(frame_bgr, profile, *, camera_id, frame_id):
     for i, candidate in enumerate(candidates):
         candidate["id"] = i
     return candidates
+
+
+def clip_views(candidate):
+    """同一候选的四个朝向，匹配时按原候选聚合相似度。"""
+    crop = candidate["crop"]
+    return [crop, crop.transpose(Image.Transpose.ROTATE_90),
+            crop.transpose(Image.Transpose.ROTATE_180),
+            crop.transpose(Image.Transpose.ROTATE_270)]

@@ -30,6 +30,7 @@ from .arm_wrapper import (
     load_tool_offset,
 )
 from .hdr import assess_exposure, software_hdr_enhance
+from .spatial_comp import DEFAULT_COMP_PATH, SpatialCompensationModel
 from .stereo_matcher import HARD_BLOCK_REASONS, StereoMatchResult, match_stereo_candidates
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +129,8 @@ class PipelineResult:
     timings: PipelineTimings
     status: str
     target_flange_xy: Optional[Tuple[float, float]] = None
+    aruco1_q_mm: Optional[list[float]] = None
+    aruco_anchor_map: Optional[dict[int, dict[str, Any]]] = None
     hdr_used: bool = False
     hdr_mode: str = "none"
     exposure_0: Optional[dict[str, Any]] = None
@@ -156,6 +159,90 @@ class PipelineResult:
             "arm": self.arm.to_dict() if self.arm is not None else None,
             "timings": self.timings.to_dict(),
         }
+
+
+def adapt_profile_roi(
+    frame_bgr: Any,
+    base_profile: dict[str, Any],
+    *,
+    detected_aruco: Optional[dict[int, dict[str, Any]]] = None,
+    fallback_profile: Optional[dict[str, Any]] = None,
+    max_rot_deg: float = 180.0,
+    max_shift_px: float = 360.0,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """根据当前帧检测到的 ArUco#1/#2 自动旋转+平移+缩放工作区 ROI，免疫相机轻微歪斜或支架旋转！
+
+    优先级：
+      1) 同时看到 ArUco#1 和 ArUco#2（8 个亚像素角点）：4-DOF 相似变换（精度 <0.5px）；
+      2) 只看到其中 1 枚 ArUco（4 个有序角点）：4-DOF 相似变换（精度 ~1.3px，不怕另一枚被方块盖住）；
+      3) 两枚都被挡住：沿用上一帧有效的自适应 ROI（或回退到静态基准 ROI）。
+    """
+    import cv2
+    import math
+    import numpy as np
+
+    ref_ar = base_profile.get("ref_aruco")
+    if not isinstance(ref_ar, dict) or not ref_ar or frame_bgr is None:
+        return dict(base_profile), {"mode": "static"}
+
+    h, w = frame_bgr.shape[:2]
+    if detected_aruco is None:
+        try:
+            from calibration import detect_aruco_markers
+            detected_aruco = {int(m["id"]): m for m in detect_aruco_markers(frame_bgr)}
+        except Exception:
+            detected_aruco = {}
+
+    src_pts = []
+    dst_pts = []
+    used_ids = []
+    for k_str, ref_corners in ref_ar.items():
+        mid = int(k_str)
+        if mid in detected_aruco and isinstance(ref_corners, list) and len(ref_corners) == 4:
+            cur_c = np.asarray(detected_aruco[mid]["corners"], dtype=np.float64)
+            if cur_c.shape == (4, 2):
+                ref_px = np.asarray(ref_corners, dtype=np.float64) * np.array([w - 1.0, h - 1.0])
+                src_pts.append(ref_px)
+                dst_pts.append(cur_c)
+                used_ids.append(mid)
+
+    if not src_pts:
+        out = dict(fallback_profile) if fallback_profile is not None else dict(base_profile)
+        return out, {"mode": "cached_fallback"}
+
+    src = np.vstack(src_pts).astype(np.float32)
+    dst = np.vstack(dst_pts).astype(np.float32)
+    M, _ = cv2.estimateAffinePartial2D(src, dst, method=cv2.LMEDS)
+    if M is None or M.shape != (2, 3) or not np.isfinite(M).all():
+        out = dict(fallback_profile) if fallback_profile is not None else dict(base_profile)
+        return out, {"mode": "fit_fallback"}
+
+    scale = float(math.hypot(float(M[0, 0]), float(M[1, 0])))
+    rot_deg = float(math.degrees(math.atan2(float(M[1, 0]), float(M[0, 0]))))
+    # 计算 ROI 中心位移用于安全守卫
+    base_roi_px = np.asarray(base_profile["roi"], dtype=np.float64) * np.array([w - 1.0, h - 1.0])
+    new_roi_px = (base_roi_px @ M[:, :2].T) + M[:, 2]
+    ctr_shift = np.mean(new_roi_px - base_roi_px, axis=0)
+    shift_px = float(math.hypot(float(ctr_shift[0]), float(ctr_shift[1])))
+
+    if not (0.50 <= scale <= 2.00) or abs(rot_deg) > float(max_rot_deg) or shift_px > float(max_shift_px):
+        out = dict(fallback_profile) if fallback_profile is not None else dict(base_profile)
+        return out, {"mode": "guard_rejected", "rot_deg": round(rot_deg, 2), "scale": round(scale, 3), "shift_px": round(shift_px, 1)}
+
+    new_roi_norm = np.column_stack([
+        np.clip(new_roi_px[:, 0] / max(1.0, w - 1.0), 0.005, 0.995),
+        np.clip(new_roi_px[:, 1] / max(1.0, h - 1.0), 0.005, 0.995),
+    ])
+    adapted = dict(base_profile)
+    adapted["roi"] = [[round(float(u), 4), round(float(v), 4)] for u, v in new_roi_norm]
+    return adapted, {
+        "mode": f"{len(used_ids)}-aruco",
+        "ids": sorted(used_ids),
+        "rot_deg": round(rot_deg, 2),
+        "scale": round(scale, 3),
+        "dx_px": round(float(ctr_shift[0]), 1),
+        "dy_px": round(float(ctr_shift[1]), 1),
+    }
 
 
 class GraspPipeline:
@@ -187,6 +274,7 @@ class GraspPipeline:
         self.matcher = matcher or ClipMatcher(config=clip_cfg_path, weights=weights, device=device)
 
         self.views: tuple[str, str] = ("A", "B")
+        self._base_profiles: dict[str, dict[str, Any]] = {}
         self.profiles: dict[str, dict[str, Any]] = {}
         self.set_runtime_mode(runtime_mode, reload_clip_cfg=False)
 
@@ -208,7 +296,8 @@ class GraspPipeline:
         views = mode_cfg.get("views") or self.cfg.get("views", ["A", "B"])
         self.views = (str(views[0]), str(views[1]))
         profiles_path = _resolve_repo_path(mode_cfg.get("profiles_path", "vision/blocks.json"))
-        self.profiles = {v: load_profile(v, path=profiles_path) for v in self.views}
+        self._base_profiles = {v: load_profile(v, path=profiles_path) for v in self.views}
+        self.profiles = {v: dict(p) for v, p in self._base_profiles.items()}
         if reload_clip_cfg:
             clip_cfg_path = _resolve_repo_path(mode_cfg.get("clip_config_path", "clip_match/config.json"))
             self.matcher.cfg = load_clip_config(clip_cfg_path)
@@ -306,6 +395,10 @@ class GraspPipeline:
 
         h0, w0 = f0.shape[:2]
         h1, w1 = f1.shape[:2]
+        auto_dlt = None
+        if self.runtime_mode == "live":
+            from .auto_stereo import AutoStereoDLT
+            auto_dlt = AutoStereoDLT.load_default()
         stereo = match_stereo_candidates(
             cands0,
             cands1,
@@ -318,6 +411,7 @@ class GraspPipeline:
             self.cfg.get("stereo", {}),
             enforce_geometry=enforce_geometry,
             cross_view_sim_map=cv_sim_map,
+            auto_stereo=auto_dlt,
         )
         stereo_ms = (time.perf_counter() - t2) * 1000.0
         return cands0, cands1, res0, res1, stereo, detect_ms, match_ms, stereo_ms
@@ -375,6 +469,23 @@ class GraspPipeline:
         target_bin = bin_override or parsed_bin or default_bin
 
         effective_hdr = (hdr_mode or self.cfg.get("hdr", {}).get("mode", "adaptive")).lower()
+        # 现场模式提前 1 次检测 ArUco#1/#2（耗时 <3ms），同时驱动：① 自适应旋转/平移工作区 ROI；② ArUco#1 防支架漂移！
+        a0_map: dict[int, dict[str, Any]] = {}
+        a1_map: dict[int, dict[str, Any]] = {}
+        if self.runtime_mode == "live":
+            try:
+                from calibration import detect_aruco_markers
+                a0_map = {int(m["id"]): m for m in detect_aruco_markers(frame0_bgr)}
+                a1_map = {int(m["id"]): m for m in detect_aruco_markers(frame1_bgr)}
+            except Exception:
+                a0_map, a1_map = {}, {}
+            self.profiles[v0], _ = adapt_profile_roi(
+                frame0_bgr, self._base_profiles[v0], detected_aruco=a0_map, fallback_profile=self.profiles.get(v0)
+            )
+            self.profiles[v1], _ = adapt_profile_roi(
+                frame1_bgr, self._base_profiles[v1], detected_aruco=a1_map, fallback_profile=self.profiles.get(v1)
+            )
+
         exp0 = assess_exposure(frame0_bgr, roi_norm=self.profiles[v0]["roi"])
         exp1 = assess_exposure(frame1_bgr, roi_norm=self.profiles[v1]["roi"])
 
@@ -416,10 +527,70 @@ class GraspPipeline:
                     hdr_mode_used = hmode
                     stereo.notes.append(f"hdr_fallback_rescued({hmode})")
 
+        # 复用前面已检出的 ArUco#1/#2 实时 3D 中心+4角点（0ms 额外开销），Kabsch 3D 刚体变换自动抵消相机撞偏与旋转！
+        aruco1_q_mm: Optional[list[float]] = None
+        aruco_anchor_map: dict[int, dict[str, Any]] = {}
+        auto_dlt = None
+        if self.runtime_mode == "live":
+            from .auto_stereo import AutoStereoDLT
+            auto_dlt = AutoStereoDLT.load_default()
+            try:
+                from calibration import detect_aruco_markers
+                from stereo import triangulate
+
+                uh0, uw0 = used_f0.shape[:2]
+                a0 = a0_map if a0_map else {int(m["id"]): m for m in detect_aruco_markers(used_f0)}
+                a1 = a1_map if a1_map else {int(m["id"]): m for m in detect_aruco_markers(used_f1)}
+
+                def _tri(pt0, pt1):
+                    if auto_dlt is not None:
+                        return auto_dlt.triangulate(pt0, pt1, frame_size=(uw0, uh0))
+                    return triangulate(self.model0, pt0, self.model1, pt1)
+
+                for mid in sorted(set(a0.keys()) & set(a1.keys())):
+                    if mid not in (1, 2):
+                        continue
+                    qa, ga, _ = _tri(a0[mid]["center"], a1[mid]["center"])
+                    if float(ga) > 15.0:
+                        continue
+                    ent: dict[str, Any] = {"center": [round(float(v), 2) for v in qa]}
+                    cs0 = a0[mid].get("corners")
+                    cs1 = a1[mid].get("corners")
+                    if cs0 is not None and cs1 is not None and len(cs0) == 4 and len(cs1) == 4:
+                        corners_q = []
+                        ok_c = True
+                        for c0_pt, c1_pt in zip(cs0, cs1):
+                            cq, gc, _ = _tri(c0_pt, c1_pt)
+                            if float(gc) > 18.0:
+                                ok_c = False
+                                break
+                            corners_q.append([round(float(v), 2) for v in cq])
+                        if ok_c and len(corners_q) == 4:
+                            ent["corners"] = corners_q
+                    aruco_anchor_map[int(mid)] = ent
+                if 1 in aruco_anchor_map:
+                    aruco1_q_mm = list(aruco_anchor_map[1]["center"])
+            except Exception:
+                aruco1_q_mm = None
+                aruco_anchor_map = {}
+
         target_flange_xy = None
         if stereo.point_xyz_mm is not None:
-            dx, dy, _ = load_tool_offset(self.tool_path)
-            target_flange_xy = (float(stereo.point_xyz_mm[0]) - dx, float(stereo.point_xyz_mm[1]) - dy)
+            if auto_dlt is not None:
+                target_flange_xy = auto_dlt.predict_flange_xy(
+                    stereo.point_xyz_mm,
+                    current_ori=auto_dlt.table_level_ori,
+                    anchor_aruco1_q=aruco1_q_mm,
+                    anchor_aruco_map=aruco_anchor_map or None,
+                )
+            else:
+                comp = SpatialCompensationModel.load_default(DEFAULT_COMP_PATH, self.tool_path)
+                target_flange_xy = comp.predict_flange_xy(
+                    stereo.point_xyz_mm,
+                    current_ori=comp.ref_ori if comp.tip_space else None,
+                    anchor_aruco1_q=aruco1_q_mm,
+                    anchor_aruco_map=aruco_anchor_map or None,
+                )
 
         arm_res: Optional[ArmActionResult] = None
         arm_ms = 0.0
@@ -430,6 +601,8 @@ class GraspPipeline:
                 place_pose=place_pose,
                 bin_name=target_bin,
                 hover_only=hover_only,
+                anchor_aruco1_q=aruco1_q_mm,
+                anchor_aruco_map=aruco_anchor_map or None,
             )
             arm_ms = (time.perf_counter() - t3) * 1000.0
 
@@ -463,6 +636,8 @@ class GraspPipeline:
             ),
             status=status,
             target_flange_xy=target_flange_xy,
+            aruco1_q_mm=aruco1_q_mm,
+            aruco_anchor_map=aruco_anchor_map or None,
             hdr_used=hdr_used,
             hdr_mode=hdr_mode_used,
             exposure_0=exp0.to_dict(),

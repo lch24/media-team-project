@@ -16,12 +16,17 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import statistics
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
+
+from .ik_solver import DEFAULT_IK_SOLVER, euler_xyz_deg_to_rot, flange_world_azimuth_deg
+from .spatial_comp import DEFAULT_COMP_PATH, SpatialCompensationModel
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTROL_DIR = REPO_ROOT / "control"
@@ -30,13 +35,90 @@ if str(CONTROL_DIR) not in sys.path:
 
 
 JOINT_LIMITS: list[tuple[float, float]] = [
-    (-165.0, 165.0),
-    (-139.0, 139.0),
-    (-165.0, 165.0),
-    (-165.0, 165.0),
-    (-165.0, 165.0),
-    (-170.0, 170.0),
+    (-166.0, 166.0),  # J1 (SDK ±168)
+    (-139.0, 139.0),  # J2 (SDK ±140)
+    (-149.5, 149.5),  # J3 (SDK ±150)
+    (-149.5, 149.5),  # J4 (SDK ±150)
+    (-154.0, 159.0),  # J5 (SDK -155~160)
+    (-175.0, 175.0),  # J6 (SDK ±180)
 ]
+
+
+# ------------------------------------------------------------------ 2-Layer Floor + Overhead Camera Ceiling/Pole No-Fly Checker
+# 物理夹层（同时避开下方两层 76mm 叠块 与 上方 295mm 吊装双目相机/铝型材立柱！）：
+#   - 下限（两层叠块禁飞区）：
+#       空载平移：吸嘴尖端 >= 92mm（高于两层 +16mm），法兰 >= 174mm，肘/腕连杆 >= 170mm；
+#       挂 38mm 块平移：吸嘴尖端 >= 116mm（块底 >= 78mm > 76mm），法兰 >= 196mm；
+#   - 上限（头顶相机主板与镜头禁飞区）：
+#       在相机悬垂区 (x>=160, |y|<=95) 内，J2~J6 外壳最高点 (max_joint_z + 29mm) <= 286mm（对应法兰 <= 205mm）；
+#   - 立柱禁飞区（黑色铝型材支架）：禁止任意连杆进入 x>=228 且 |y|<=32 的立柱区！
+WORKSPACE_NOFLY_XY = (80.0, 265.0, -110.0, 110.0)  # (x_min, x_max, y_min, y_max)
+SAFE_MID_XYZ = (135.0, 0.0, 202.0)  # 离相机立柱足有 110mm、低于相机镜头 20mm、高于两层叠块+挂块！
+SAFE_CORRIDOR_LEFT_XYZ = (135.0, 155.0, 202.0)   # 左侧外走廊（binA 旁，进出远箱 binB 必经，完全绕开相机和工作区！）
+SAFE_CORRIDOR_RIGHT_XYZ = (135.0, -155.0, 202.0)  # 右侧外走廊（binD 旁，进出远箱 binC 必经，完全绕开相机和工作区！）
+
+
+def check_joint_path_workspace_clearance(
+    q_start: Sequence[float],
+    q_end: Sequence[float],
+    *,
+    holding_block: bool = False,
+    nozzle_length_mm: float = 80.0,
+    n_samples: int = 13,
+) -> tuple[bool, float, float, float]:
+    """沿关节空间线性插值路径校验全连杆与吸嘴尖端：
+    下不碰工作区两层叠块、上不撞头顶双目相机主板/镜头、前不撞黑色铝型材立柱！
+
+    返回 (safe, min_flange_z, min_tip_z, min_link_z)。
+    """
+    import numpy as np
+    from .ik_solver import forward_kinematics, link_positions
+
+    min_flange_req = 196.0 if holding_block else 174.0
+    min_tip_req = 116.0 if holding_block else 92.0
+    min_link_req = 170.0
+    max_head_ceiling = 286.0  # 头顶双目相机镜头下沿约 295~305mm，留足安全余量
+    x_lo, x_hi, y_lo, y_hi = WORKSPACE_NOFLY_XY
+
+    q0 = np.asarray(q_start, dtype=np.float64)
+    q1 = np.asarray(q_end, dtype=np.float64)
+    min_fz = 999.0
+    min_tz = 999.0
+    min_lz = 999.0
+    safe = True
+    for k in range(max(2, int(n_samples))):
+        t = k / float(max(1, int(n_samples) - 1))
+        q = (1.0 - t) * q0 + t * q1
+        T = forward_kinematics(q)
+        pts = link_positions(q)
+        flange = T[:3, 3]
+        z_ax = T[:3, 2]
+        if float(z_ax[2]) > 0.0:
+            z_ax = -z_ax
+        tip = flange + float(nozzle_length_mm) * z_ax
+        fz = float(flange[2])
+        tz = float(tip[2])
+        lz = min(float(pts[j][2]) for j in (2, 3, 4, 5))
+
+        over_ws = (x_lo <= float(flange[0]) <= x_hi and y_lo <= float(flange[1]) <= y_hi) or (
+            x_lo <= float(tip[0]) <= x_hi and y_lo <= float(tip[1]) <= y_hi
+        )
+        if over_ws:
+            min_fz = min(min_fz, fz)
+            min_tz = min(min_tz, tz)
+            min_lz = min(min_lz, lz)
+            if fz < min_flange_req or tz < min_tip_req or lz < min_link_req:
+                safe = False
+
+        # 1) 头顶相机主板/镜头防撞天花板检查（相机悬臂位于 x>=160, |y|<=95 上方）
+        for j in (2, 3, 4, 5, 6):
+            px, py, pz = float(pts[j][0]), float(pts[j][1]), float(pts[j][2])
+            if px >= 160.0 and abs(py) <= 95.0 and (pz + 29.0) > max_head_ceiling:
+                safe = False
+            # 2) 黑色相机铝型材立柱防撞检查
+            if px >= 228.0 and abs(py) <= 32.0:
+                safe = False
+    return safe, round(min_fz, 1), round(min_tz, 1), round(min_lz, 1)
 
 
 def _angles_within_limits(angles: Any) -> bool:
@@ -169,13 +251,18 @@ class MockArmController:
         *,
         bin_name: Optional[str] = None,
         hover_only: bool = False,
+        visual_level_cb=None,
+        anchor_aruco1_q: Optional[Sequence[float]] = None,
+        anchor_aruco_map: Optional[dict[Any, Any]] = None,
+        log_cb=None,
     ) -> ArmActionResult:
         t0 = time.perf_counter()
         dx, dy, tool_ori = load_tool_offset(self.tool_path)
         self.dx, self.dy, self.orientation = dx, dy, tool_ori
+        comp = SpatialCompensationModel.load_default(DEFAULT_COMP_PATH, self.tool_path)
 
         qx, qy = float(point_xyz_mm[0]), float(point_xyz_mm[1])
-        tx, ty = qx - dx, qy - dy
+        tx, ty = comp.predict_flange_xy(point_xyz_mm, current_rz=tool_ori[2], anchor_aruco1_q=anchor_aruco1_q)
         fast_z = float(self.cfg.get("fast_z", 180.0))
         floor_z = float(self.cfg.get("pick_floor_z", 120.0))
 
@@ -247,11 +334,14 @@ class MockArmController:
         lag_threshold_mm: float = 3.5,
         stall_threshold_mm: float = 0.35,
         suck_hold_s: float = 2.0,
+        visual_level_cb=None,
+        anchor_aruco1_q: Optional[Sequence[float]] = None,
         log_cb=None,
     ) -> tuple[ArmActionResult, dict[str, Any]]:
         t0 = time.perf_counter()
         dx, dy, ori = load_tool_offset(self.tool_path)
-        tx, ty = float(point_xyz_mm[0]) - dx, float(point_xyz_mm[1]) - dy
+        comp = SpatialCompensationModel.load_default(DEFAULT_COMP_PATH, self.tool_path)
+        tx, ty = comp.predict_flange_xy(point_xyz_mm, current_rz=ori[2], anchor_aruco1_q=anchor_aruco1_q)
         diag = {
             "label": label,
             "mode": "mock",
@@ -287,6 +377,12 @@ class RealArmController:
         self.bins_path = bins_path
         _, _, tool_ori = load_tool_offset(tool_path)
         self.orientation = [float(v) for v in (orientation or tool_ori)]
+        self._cancel_event = threading.Event()
+        self._serial_lock = threading.Lock()
+
+    def _check_cancel(self) -> None:
+        if self._cancel_event.is_set():
+            raise RuntimeError("已收到安全急停指令，中止当前动作")
 
     def _open(self):
         from pymycobot.mycobot280 import MyCobot280
@@ -322,10 +418,14 @@ class RealArmController:
         speed: int = 15,
         timeout: float = 12.0,
         tol_deg: float = 2.5,
+        prevent_j6_wrap: bool = True,
     ) -> Optional[list[float]]:
-        """带关节限位检查与关节角到位等待的安全移动（避免 wait_settled 提前返回或 J2 超限报错）。"""
+        """带关节限位检查、FK 真值核验（拦截固件超包络假解/反折）、防 J6 甩管的安全移动。"""
         import arm_util as au
+        import numpy as np
+        from .ik_solver import forward_kinematics
 
+        self._check_cancel()
         angles = au.read_angles(mc)
         if angles is None:
             return None
@@ -334,6 +434,16 @@ class RealArmController:
         if not _angles_within_limits(ik):
             return None
         ik_f = [float(v) for v in ik]
+        # FK 核验：固件 IK 在超出可达包络时（如远角 z=260）会返回偏差 30~50mm 或弯肘反折的假解！
+        fk_pos = forward_kinematics(ik_f)[:3, 3]
+        fk_err = float(np.linalg.norm(fk_pos - np.array([float(xyz[0]), float(xyz[1]), float(xyz[2])], dtype=np.float64)))
+        if fk_err > 12.0:
+            return None
+        # 防甩管硬保险：J6 绕吸嘴自转完全不影响 (X,Y,Z) 和竖直度！
+        # 若逆解为保固定 rz 强行跨 ±180° 绕远路（如 +145° -> -158° 猛甩 303°），
+        # 自动就近停在同侧限位 ±170°，把 300° 甩管压成 ~20° 微转！
+        if prevent_j6_wrap and abs(ik_f[5] - float(angles[5])) > 140.0:
+            ik_f[5] = 170.0 if float(angles[5]) >= 0.0 else -170.0
         mc.send_angles(ik_f, int(speed), _async=True)
         au.wait_angles(mc, ik_f, tol=tol_deg, timeout=timeout, poll=0.15)
         return au.read_coords(mc)
@@ -345,9 +455,12 @@ class RealArmController:
         ori: Sequence[float],
         candidates: Sequence[float],
     ) -> Optional[float]:
-        """带关节限位检查的可达高度搜索。"""
+        """带关节限位 + FK 精度 + 防弯肘反折检查的真实可达高度搜索。"""
         import arm_util as au
+        import numpy as np
+        from .ik_solver import forward_kinematics
 
+        self._check_cancel()
         angles = au.read_angles(mc)
         if angles is None:
             return None
@@ -356,9 +469,247 @@ class RealArmController:
                 [float(xy[0]), float(xy[1]), float(z)] + [float(v) for v in ori],
                 angles,
             )
-            if _angles_within_limits(ik):
+            if not _angles_within_limits(ik):
+                continue
+            ik_f = [float(v) for v in ik]
+            # 拒绝固件超包络返回的“近似假解”以及 J3 > +5° 反折解（确保平滑拱肘高位平移）
+            if ik_f[2] > 5.0:
+                continue
+            fk_pos = forward_kinematics(ik_f)[:3, 3]
+            fk_err = float(np.linalg.norm(fk_pos - np.array([float(xy[0]), float(xy[1]), float(z)], dtype=np.float64)))
+            if fk_err <= 10.0:
                 return float(z)
         return None
+
+    def _pure_vertical_lift(
+        self,
+        mc,
+        *,
+        target_z: float = 202.0,
+        min_safe_z: float = 196.0,
+        speed: int = 12,
+        log_cb=None,
+    ) -> Optional[list[float]]:
+        """硬性纯垂直拔高（吸上物块后或出发/回撤前专用）：
+        锁死当前实测 (x, y) 与当前腕部姿态 (rx, ry, rz) 分段直上（0mm 横向拖拽、0° 拧转），
+        只有实测高度 >= min_safe_z 才允许后续任何横向运动！
+        """
+        import arm_util as au
+
+        def emit(msg: str) -> None:
+            if callable(log_cb):
+                try:
+                    log_cb(msg)
+                except Exception:
+                    pass
+
+        cur = au.read_coords(mc)
+        if cur is None or len(cur) != 6:
+            return None
+        cur_xy = [float(cur[0]), float(cur[1])]
+        cur_z = float(cur[2])
+        cur_ori = [float(cur[3]), float(cur[4]), float(cur[5])]
+        if cur_z >= float(min_safe_z):
+            return cur
+
+        # 搜索该 (x, y) 处真实可达的安全高度（严格封顶 <=205mm，下越两层叠块、上避 295mm 吊装相机！）
+        z_goal = min(205.0, max(float(target_z), float(min_safe_z)))
+        z_reach = self._safe_approach_z(
+            mc, cur_xy, cur_ori,
+            candidates=tuple(z for z in (z_goal, 205.0, 202.0, 198.0, 195.0) if z > cur_z + 2.0),
+        )
+        if z_reach is None:
+            z_reach = z_goal
+
+        # 构造分段垂直上升高度列表
+        z_steps: list[float] = []
+        z_now = cur_z
+        while z_reach - z_now > 45.0:
+            z_now += 45.0
+            z_steps.append(round(z_now, 1))
+        if not z_steps or abs(z_steps[-1] - z_reach) > 2.0:
+            z_steps.append(round(z_reach, 1))
+
+        tz_ax = euler_xyz_deg_to_rot(cur_ori)[:, 2]
+        if float(tz_ax[2]) > 0.0:
+            tz_ax = -tz_ax
+        last_c = cur
+        for zs in z_steps:
+            self._check_cancel()
+            moved = self._safe_move_to(mc, [cur_xy[0], cur_xy[1], zs], cur_ori, speed=speed, tol_deg=2.5)
+            if moved is None:
+                # 固件 IK 受限时自动用 5-DOF 连续垂直逆解兜底（先保原倾角 -> 失败自动切严格竖直多分支解，绝不卡在 158mm！）
+                ang = au.read_angles(mc)
+                if ang is not None:
+                    hose_az = flange_world_azimuth_deg(ang)
+                    sol5 = DEFAULT_IK_SOLVER.solve_ik_5dof(
+                        [cur_xy[0], cur_xy[1], zs],
+                        tool_z_axis=tz_ax,
+                        seed_angles=ang,
+                        prefer_continuous=True,
+                        lock_world_hose_az_deg=hose_az,
+                        min_margin_deg=0.5,
+                    )
+                    if sol5 is None:
+                        for zs_try in (zs, min(zs, 198.0), min(zs, 192.0)):
+                            sol5 = DEFAULT_IK_SOLVER.solve_ik_5dof(
+                                [cur_xy[0], cur_xy[1], zs_try],
+                                tool_z_axis=(0.0, 0.0, -1.0),
+                                seed_angles=ang,
+                                prefer_continuous=False,
+                                lock_world_hose_az_deg=hose_az,
+                                min_margin_deg=0.5,
+                            )
+                            if sol5 is not None:
+                                break
+                    if sol5 is not None:
+                        mc.send_angles([float(v) for v in sol5.angles_deg], int(speed), _async=True)
+                        au.wait_angles(mc, [float(v) for v in sol5.angles_deg], tol=2.5, timeout=10.0, poll=0.15)
+                        moved = au.read_coords(mc)
+            if moved is not None:
+                last_c = moved
+                cur_ori[2] = float(moved[5])
+        if last_c is not None and float(last_c[2]) < float(min_safe_z):
+            # 若处于远距箱子边缘（如 binB r=284mm / binC r=271mm，纯垂直 z=200 已超出 280mm 球面物理包络）：
+            # 先沿同方位角向底座轻微缩半径到 r=205mm 并同步抬升至 z=215mm（仍在箱口外侧、完全不进黄板工作区！）
+            r_cur = math.hypot(float(last_c[0]), float(last_c[1]))
+            if r_cur > 235.0:
+                scale_in = 195.0 / r_cur
+                in_xy = [float(last_c[0]) * scale_in, float(last_c[1]) * scale_in]
+                m_in = self._safe_move_to(mc, [in_xy[0], in_xy[1], 202.0], cur_ori, speed=speed, tol_deg=3.0)
+                if m_in is None:
+                    sol_in = DEFAULT_IK_SOLVER.solve_ik_5dof(
+                        [in_xy[0], in_xy[1], 202.0],
+                        tool_z_axis=(0.0, 0.0, -1.0),
+                        prefer_continuous=False,
+                        min_margin_deg=0.5,
+                    )
+                    if sol_in is not None:
+                        mc.send_angles([float(v) for v in sol_in.angles_deg], int(speed), _async=True)
+                        au.wait_angles(mc, [float(v) for v in sol_in.angles_deg], tol=3.0, timeout=10.0, poll=0.15)
+                        m_in = au.read_coords(mc)
+                if m_in is not None:
+                    last_c = m_in
+                    emit(f"[远距箱口内缩抬高] r={r_cur:.0f}->195mm, z -> {last_c[2]:.1f}mm（避开球面极限并远离相机/工作区）")
+                    return last_c
+
+        emit(f"[纯垂直拔高] ({cur_xy[0]:.1f},{cur_xy[1]:.1f}) z={cur_z:.1f} -> {last_c[2]:.1f}mm（0横向拖拽）")
+        return last_c
+
+    def _safe_high_transit(
+        self,
+        mc,
+        dest_xy: Sequence[float],
+        dest_ori: Sequence[float],
+        dest_z: float,
+        *,
+        holding_block: bool = False,
+        speed: int = 15,
+        log_cb=None,
+    ) -> Optional[list[float]]:
+        """带“工作区两层禁飞区 + 头顶相机/立柱全连杆碰撞校核 + 远箱外走廊绕行”的安全高空水平转移：
+        1) 若当前高度不够，先强制原地纯垂直拔高（封顶 <=204mm 防撞相机）；
+        2) 进出远箱 binB(y>110, x>185) / binC(y<-110, x>185) 时，强制经由左右外走廊 (135, ±155, 202) 进出，
+           彻底杜绝斜切头顶相机下方或撞到相机立柱；
+        3) 校核直飞关节插值轨迹上全部连杆与吸嘴尖端，若触及下禁飞区或上天花板，自动经近底座中继点 (135, 0, 202) 绕行！
+        """
+        import arm_util as au
+
+        def emit(msg: str) -> None:
+            if callable(log_cb):
+                try:
+                    log_cb(msg)
+                except Exception:
+                    pass
+
+        min_lift_z = 198.0 if holding_block else 185.0
+        cur = au.read_coords(mc)
+        if cur is not None and float(cur[2]) < min_lift_z:
+            cur = self._pure_vertical_lift(mc, target_z=202.0, min_safe_z=min_lift_z, speed=12, log_cb=log_cb)
+            if cur is not None and float(cur[2]) < (192.0 if holding_block else 175.0):
+                raise RuntimeError(f"原地垂直拔高后仍不足安全高度 (实际z={cur[2]:.1f}mm)，禁止横向移动以防撞飞叠块！")
+
+        # 2a) 若当前正处在远箱外侧（如 binB / binC）且目的地不在同侧，先沿外侧走廊退回 (135, ±155, 202)
+        if cur is not None and float(cur[0]) > 185.0 and abs(float(cur[1])) > 110.0:
+            same_side_dest = (float(cur[1]) * float(dest_xy[1]) > 0.0) and (abs(float(dest_xy[1])) > 110.0)
+            if not same_side_dest:
+                cor_out = SAFE_CORRIDOR_LEFT_XYZ if float(cur[1]) > 0.0 else SAFE_CORRIDOR_RIGHT_XYZ
+                emit(f"[外走廊安全退回] 从远箱先沿侧方外走廊退至 {cor_out}（完全避开相机与工作区）")
+                cor_ori = [179.0, 0.0, float(cur[5])]
+                m_cor = self._safe_move_to(mc, list(cor_out), cor_ori, speed=speed)
+                if m_cor is not None:
+                    cur = m_cor
+
+        # 2b) 若目的地是远箱（binB / binC，x>185 且 |y|>110），必须先飞到同侧外走廊 (135, ±155, 202)，再沿外缘直入箱口！
+        if float(dest_xy[0]) > 185.0 and abs(float(dest_xy[1])) > 110.0:
+            cor_in = SAFE_CORRIDOR_LEFT_XYZ if float(dest_xy[1]) > 0.0 else SAFE_CORRIDOR_RIGHT_XYZ
+            need_cor = True
+            if cur is not None and math.hypot(float(cur[0]) - cor_in[0], float(cur[1]) - cor_in[1]) < 35.0:
+                need_cor = False
+            if need_cor:
+                emit(f"[外走廊安全绕行] 前往远箱先经侧方外走廊 {cor_in}（0经过相机下方、0撞立柱）")
+                cor_ori = [179.0, 0.0, float(cur[5]) if cur is not None else float(dest_ori[2])]
+                m_cor = self._safe_move_to(mc, list(cor_in), cor_ori, speed=speed)
+                if m_cor is not None:
+                    cur = m_cor
+
+        ang_now = au.read_angles(mc)
+        if ang_now is not None:
+            ik_direct = mc.solve_inv_kinematics(
+                [float(dest_xy[0]), float(dest_xy[1]), float(dest_z)] + [float(v) for v in dest_ori],
+                ang_now,
+            )
+            if _angles_within_limits(ik_direct):
+                ik_f = [float(v) for v in ik_direct]
+                if abs(ik_f[5] - float(ang_now[5])) > 140.0:
+                    ik_f[5] = 170.0 if float(ang_now[5]) >= 0.0 else -170.0
+                ok_path, min_fz, min_tz, min_lz = check_joint_path_workspace_clearance(
+                    ang_now, ik_f, holding_block=holding_block
+                )
+                if not ok_path:
+                    emit(
+                        f"[禁飞区安全绕行] 直飞将逼近叠块或相机/立柱(法兰={min_fz}mm,尖端={min_tz}mm,肘={min_lz}mm)，"
+                        f"自动经近底座安全中继点 {SAFE_MID_XYZ}（低于相机且远离立柱）飞越！"
+                    )
+                    mid_ori = [179.0, 0.0, float(cur[5]) if cur is not None else float(dest_ori[2])]
+                    self._safe_move_to(mc, list(SAFE_MID_XYZ), mid_ori, speed=speed)
+
+        return self._safe_move_to(mc, [float(dest_xy[0]), float(dest_xy[1]), float(dest_z)], dest_ori, speed=speed)
+
+    def _align_xy_integral(
+        self,
+        mc,
+        want_xy: Sequence[float],
+        ori: Sequence[float],
+        *,
+        speed: int = 10,
+        tol: float = 0.5,
+        rounds: int = 5,
+        max_preload_mm: float = 8.0,
+    ) -> tuple[Optional[list[float]], list[float]]:
+        """真·积分闭环 XY 对齐（克服气管弹性右拉与舵机稳态静差）：
+        与旧 au.align_xy 反复发同一个 want_xy 不同，本函数累加积分预紧量 cmd_xy += 0.85 * err，
+        直到实测法兰落入 want_xy ± tol 内，并返回 (实测位姿, 带预紧的指令XY) 供后续下压全程保持！
+        """
+        import arm_util as au
+
+        wx, wy = float(want_xy[0]), float(want_xy[1])
+        cmd_xy = [wx, wy]
+        last_c = au.read_coords(mc)
+        if last_c is None:
+            return None, cmd_xy
+        for _ in range(max(1, int(rounds))):
+            ex = wx - float(last_c[0])
+            ey = wy - float(last_c[1])
+            if abs(ex) <= float(tol) and abs(ey) <= float(tol):
+                return last_c, cmd_xy
+            cmd_xy[0] = max(wx - max_preload_mm, min(wx + max_preload_mm, cmd_xy[0] + max(-5.0, min(5.0, 0.85 * ex))))
+            cmd_xy[1] = max(wy - max_preload_mm, min(wy + max_preload_mm, cmd_xy[1] + max(-5.0, min(5.0, 0.85 * ey))))
+            moved = self._safe_move_to(mc, [cmd_xy[0], cmd_xy[1], float(last_c[2])], ori, speed, tol_deg=1.5)
+            if moved is None:
+                return last_c, cmd_xy
+            last_c = moved
+        return last_c, cmd_xy
 
     def _descend_soft_touch(
         self,
@@ -374,14 +725,19 @@ class RealArmController:
         rel_lag_thresh_mm: float = 2.0,
         hard_rel_lag_mm: float = 3.2,
         stall_dz_mm: float = 0.35,
+        use_5dof_ik: bool = True,
+        force_5dof_ik: bool = False,
+        lock_world_hose_az_deg: Optional[float] = None,
+        contact_z_ceiling: Optional[float] = None,
         log_cb=None,
     ) -> tuple[Optional[list[float]], str, list[dict[str, Any]], Optional[float]]:
         """关泵相对基线轻触下压：先测空中自重下垂基线 baseline_lag，相对基线突增即轻触刹车。
 
-        解决 myCobot 自由下落时约 -4mm 自重下垂导致绝对 lag 判据过度压扁软吸嘴 8~10mm 的问题。
+        支持 5-DOF 连续阻尼最小二乘逆解（放开吸盘冗余自转 rz 避开 J3=-150° 限位与单分支锁死）。
         返回 (contact_pose, status, z_trace, baseline_lag)。
         """
         import arm_util as au
+        from .ik_solver import forward_kinematics
 
         def emit(text: str) -> None:
             if callable(log_cb):
@@ -389,6 +745,10 @@ class RealArmController:
                     log_cb(text)
                 except Exception:
                     pass
+
+        tool_z_axis = euler_xyz_deg_to_rot(ori)[:, 2]
+        if float(tool_z_axis[2]) > 0.0:
+            tool_z_axis = -tool_z_axis
 
         z_cmd = float(z_start)
         last_z = float(z_start)
@@ -400,20 +760,46 @@ class RealArmController:
         status = "floor_reached"
         contact_pose = None
         n_steps = max(1, int(round((z_cmd - float(z_floor)) / float(step_mm))))
+        used_5dof_notice = False
+        prev_used_5dof: Optional[bool] = None
 
         for i in range(1, n_steps + 1):
+            if self._cancel_event.is_set():
+                status = "cancelled"
+                contact_pose = au.read_coords(mc)
+                break
             z_cmd -= float(step_mm)
             ang = au.read_angles(mc)
             if ang is None:
                 status = "read_fail"
                 break
-            ik = mc.solve_inv_kinematics([float(xy[0]), float(xy[1]), z_cmd] + [float(v) for v in ori], ang)
-            if not _angles_within_limits(ik):
+            ik_f: Optional[list[float]] = None
+            used_5dof_step = False
+            if not force_5dof_ik:
+                ik = mc.solve_inv_kinematics([float(xy[0]), float(xy[1]), z_cmd] + [float(v) for v in ori], ang)
+                if _angles_within_limits(ik) and abs(float(ik[2])) <= 148.5:
+                    ik_f = [float(v) for v in ik]
+            if ik_f is None and use_5dof_ik:
+                sol5 = DEFAULT_IK_SOLVER.solve_ik_5dof(
+                    [float(xy[0]), float(xy[1]), z_cmd],
+                    tool_z_axis=tool_z_axis,
+                    seed_angles=ang,
+                    prefer_continuous=True,
+                    lock_world_hose_az_deg=lock_world_hose_az_deg,
+                    min_margin_deg=0.5,
+                )
+                if sol5 is not None:
+                    ik_f = [float(v) for v in sol5.angles_deg]
+                    used_5dof_step = True
+                    if not used_5dof_notice:
+                        emit(f"  [5-DOF连续跟踪] z={z_cmd:.1f} 启用零空间避限位逆解（J3={ik_f[2]:.1f}°, 最小余量={sol5.min_margin_deg:.1f}°）")
+                        used_5dof_notice = True
+            if ik_f is None:
                 status = "no_ik_or_limit"
                 contact_pose = au.read_coords(mc)
                 emit(f"  [Z步{i:02d}] z_cmd={z_cmd:.1f} IK无解或关节超限，停止下压")
                 break
-            mc.send_angles([float(v) for v in ik], int(speed), _async=True)
+            mc.send_angles(ik_f, int(speed), _async=True)
             time.sleep(float(settle_s))
 
             c = au.read_coords(mc)
@@ -422,20 +808,40 @@ class RealArmController:
                 status = "read_fail"
                 break
 
-            lag = c[2] - z_cmd
-            dz = last_z - c[2]
-            step_drift = max(au.ang_diff(c[3 + j], ori[j]) for j in range(3))
+            # 同源运动学测滞后（根除 5-DOF 解析DH 与固件 get_coords 之间 3mm 模型差，同时绝不放过软硅胶吸盘压缩！）：
+            #   - 5-DOF 步骤：用实测关节角经同一个 forward_kinematics 算 z_meas，空中零模型漂移；
+            #   - 固件 IK 步骤：直接用固件 get_coords()[2] 算 z_meas。
+            z_meas = float(c[2])
+            if used_5dof_step:
+                ang_after = au.read_angles(mc)
+                if ang_after is not None:
+                    z_meas = float(forward_kinematics(ang_after)[2, 3])
+            # 若中途刚从固件 IK 切换到 5-DOF，重置空中参考高度避免单步跳变
+            if prev_used_5dof is not None and used_5dof_step != prev_used_5dof:
+                last_z = z_meas + float(step_mm)
+                free_lags.clear()
+                baseline_lag = None
+            prev_used_5dof = used_5dof_step
 
-            # 动态维护空中自重下垂基线（前 3 步先采集；后续仅在未明显受阻时滑动更新）
+            lag = z_meas - z_cmd
+            dz = last_z - z_meas
+            # 下压过程只监控竖直倾角漂移 (rx, ry)，不把 5-DOF 逆解/J6防扭管主动调整的 rz 误判成碰撞！
+            step_drift = max(au.ang_diff(c[3 + j], ori[j]) for j in range(2))
+
+            # 严格锁死空中基线（采满 3 个干净空中自由下落点后永久冻结，绝不在硅胶褶皱吸盘压缩时把基线拉高导致压扁吸嘴！）：
             if len(free_lags) < 3:
-                free_lags.append(lag)
-                baseline_lag = float(statistics.median(free_lags))
-                rel_lag = 0.0
-            else:
-                baseline_lag = float(statistics.median(free_lags[-8:]))
-                rel_lag = lag - baseline_lag
-                if rel_lag < 1.1 and dz >= 0.4:
+                if dz >= 0.8:
                     free_lags.append(lag)
+                elif not free_lags and i == 1:
+                    baseline_lag = lag
+                if free_lags:
+                    baseline_lag = float(statistics.median(free_lags))
+                elif baseline_lag is None:
+                    baseline_lag = lag
+                rel_lag = max(0.0, lag - float(baseline_lag))
+            else:
+                baseline_lag = float(statistics.median(free_lags))
+                rel_lag = lag - float(baseline_lag)
 
             rec = {
                 "step": i,
@@ -443,8 +849,9 @@ class RealArmController:
                 "x": round(c[0], 2),
                 "y": round(c[1], 2),
                 "z_act": round(c[2], 2),
+                "z_meas": round(z_meas, 2),
                 "lag_mm": round(lag, 2),
-                "baseline_lag_mm": round(baseline_lag, 2),
+                "baseline_lag_mm": round(float(baseline_lag), 2),
                 "rel_lag_mm": round(rel_lag, 2),
                 "dz_down_mm": round(dz, 2),
                 "drift_deg": round(step_drift, 2),
@@ -462,18 +869,32 @@ class RealArmController:
                 status = f"blocked_error({err})"
                 contact_pose = c
                 break
-            if step_drift > 8.0:
+            if step_drift > 12.0:
                 status = "blocked_drift"
                 contact_pose = c
                 break
 
-            if i >= 4:
-                if rel_lag >= float(hard_rel_lag_mm):
-                    status = "contact_soft_lag"
-                    contact_pose = c
-                    break
-                if rel_lag >= float(rel_lag_thresh_mm):
+            # 适配 3 褶软硅胶吸盘的轻触刹车判据 + 防单步编码器跳变虚空开吸：
+            #   1) 若有精准 DLT 3D 高度上限 contact_z_ceiling（真实块顶 + 19mm 裕量），在块顶 19mm 以上的纯空气区
+            #      （如 1 层块在 115mm，而机械臂还在 152mm 半空）绝不因舵机偶发抖动虚空开吸！
+            #   2) 任何轻触判定均必须【连续 2 步】确认（彻底杜绝 21:45:31 单步编码器回弹 +4.0mm 虚空开吸！）。
+            in_contact_zone = (contact_z_ceiling is None) or (float(z_meas) <= float(contact_z_ceiling))
+            if not in_contact_zone:
+                rel_lag_hits = 0
+                stall_hits = 0
+            elif i in (2, 3):
+                if dz < float(stall_dz_mm) and len(free_lags) < 2:
+                    stall_hits += 1
+                    if stall_hits >= 2:
+                        status = "contact_soft_stall"
+                        contact_pose = c
+                        break
+                else:
+                    stall_hits = 0
+            elif i >= 4:
+                if rel_lag >= min(float(rel_lag_thresh_mm), 1.9):
                     rel_lag_hits += 1
+                    # 连续 2 步 >=1.9mm（含第二拍 >=2.8mm）立刻轻触刹车；单步偶发抖动绝不误触发！
                     if rel_lag_hits >= 2:
                         status = "contact_soft_lag"
                         contact_pose = c
@@ -481,7 +902,7 @@ class RealArmController:
                 else:
                     rel_lag_hits = 0
 
-                if dz < float(stall_dz_mm) and rel_lag >= 1.2:
+                if dz < float(stall_dz_mm) and rel_lag >= 1.0:
                     stall_hits += 1
                     if stall_hits >= 2:
                         status = "contact_soft_stall"
@@ -490,7 +911,7 @@ class RealArmController:
                 else:
                     stall_hits = 0
 
-            last_z = c[2]
+            last_z = z_meas
 
         if contact_pose is None:
             contact_pose = au.read_coords(mc)
@@ -502,8 +923,12 @@ class RealArmController:
         bins = load_bin_poses(self.bins_path)
         park_bin = self.cfg.get("park_bin", "binD")
         pose = bins.get(park_bin)
-        # 优先使用当前标定姿态（避免无意义大角度旋转 J6），不可达时回退到 au.PICK_ORI
-        park_ori = list(self.orientation) if len(self.orientation) == 3 else [float(v) for v in au.PICK_ORI]
+        cur = au.read_coords(mc)
+        # 停放优先保持当前世界朝向 rz（避免飞回 binD 停放时把气管拧转 140°！）
+        if cur is not None and len(cur) == 6:
+            park_ori = [179.0, 0.0, float(cur[5])]
+        else:
+            park_ori = list(self.orientation) if len(self.orientation) == 3 else [float(v) for v in au.PICK_ORI]
         if pose is None:
             target_xy = (150.0, -170.0)
             base_z = 170.0
@@ -511,30 +936,38 @@ class RealArmController:
             target_xy = (float(pose["x"]), float(pose["y"]))
             base_z = float(pose["z"])
 
-        cur = au.read_coords(mc)
-        if cur is not None:
-            high = self._safe_approach_z(
-                mc, (cur[0], cur[1]), cur[3:6],
-                candidates=(240.0, 230.0, 220.0, 210.0, 200.0, 190.0, 180.0),
-            )
-            if high is not None and high > cur[2] + 5.0:
-                self._safe_move_to(mc, [cur[0], cur[1], high], cur[3:6], 16)
+        if cur is not None and float(cur[2]) < 192.0:
+            self._pure_vertical_lift(mc, target_z=202.0, min_safe_z=192.0, speed=14)
 
         park_high = self._safe_approach_z(
             mc, target_xy, park_ori,
-            candidates=(230.0, 220.0, 210.0, 200.0, 190.0, 180.0, 170.0, 160.0),
+            candidates=(202.0, 200.0, 195.0, 190.0, 180.0),
         )
         if park_high is None:
             park_ori = [float(v) for v in au.PICK_ORI]
             park_high = self._safe_approach_z(
                 mc, target_xy, park_ori,
-                candidates=(230.0, 220.0, 210.0, 200.0, 190.0, 180.0, 170.0, 160.0),
+                candidates=(202.0, 200.0, 195.0, 190.0, 180.0),
             )
         if park_high is None:
+            # 固件从远侧 binB 种子解 binD 偶尔不收敛：经近底座安全中继 (135,0,202) 避开相机与立柱稳回 binD！
+            sol_mid = DEFAULT_IK_SOLVER.solve_ik_5dof(list(SAFE_MID_XYZ), prefer_continuous=False)
+            sol_pk = DEFAULT_IK_SOLVER.solve_ik_5dof([target_xy[0], target_xy[1], 198.0], prefer_continuous=False)
+            if sol_mid is not None:
+                mc.send_angles([float(v) for v in sol_mid.angles_deg], 16, _async=True)
+                au.wait_angles(mc, [float(v) for v in sol_mid.angles_deg], tol=3.0, timeout=12.0, poll=0.15)
+            if sol_pk is not None:
+                mc.send_angles([float(v) for v in sol_pk.angles_deg], 16, _async=True)
+                au.wait_angles(mc, [float(v) for v in sol_pk.angles_deg], tol=3.0, timeout=12.0, poll=0.15)
             return au.read_angles(mc)
-        hover = min(park_high, max(170.0, base_z + 30.0))
-        self._safe_move_to(mc, [target_xy[0], target_xy[1], park_high], park_ori, 16)
-        if park_high - hover > 3.0:
+        hover = min(park_high, max(195.0, base_z + 55.0))
+        moved_pk = self._safe_high_transit(mc, target_xy, park_ori, park_high, holding_block=False, speed=16)
+        if moved_pk is None:
+            sol_pk = DEFAULT_IK_SOLVER.solve_ik_5dof([target_xy[0], target_xy[1], 198.0], prefer_continuous=False)
+            if sol_pk is not None:
+                mc.send_angles([float(v) for v in sol_pk.angles_deg], 16, _async=True)
+                au.wait_angles(mc, [float(v) for v in sol_pk.angles_deg], tol=3.0, timeout=12.0, poll=0.15)
+        elif park_high - hover > 3.0:
             self._safe_move_to(mc, [target_xy[0], target_xy[1], hover], park_ori, 12)
         return au.read_angles(mc)
 
@@ -543,21 +976,33 @@ class RealArmController:
         import arm_util as au
 
         park_bin = self.cfg.get("park_bin", "binD")
-        mc = self._open()
-        try:
-            self._park_above_bin_d(mc)
-            final = au.read_coords(mc)
-            return ArmActionResult(
-                True, 0, final, time.perf_counter() - t0, "park",
-                f"已安全停放到 {park_bin} 上方（不挡相机）", bin_name=park_bin,
-            )
-        except Exception as exc:
-            return ArmActionResult(False, -99, None, time.perf_counter() - t0, "park", str(exc), bin_name=park_bin)
-        finally:
+        self._cancel_event.clear()
+        with self._serial_lock:
+            mc = self._open()
             try:
-                mc.close()
-            except Exception:
-                pass
+                self._park_above_bin_d(mc)
+                final = au.read_coords(mc)
+                bins = load_bin_poses(self.bins_path)
+                bp = bins.get(park_bin)
+                if final is not None and bp is not None:
+                    dist_pk = math.hypot(float(final[0]) - float(bp["x"]), float(final[1]) - float(bp["y"]))
+                    if dist_pk > 55.0:
+                        return ArmActionResult(
+                            False, -8, final, time.perf_counter() - t0, "park",
+                            f"停放未到位：当前 ({final[0]:.1f},{final[1]:.1f},{final[2]:.1f}) 距 {park_bin} 仍有 {dist_pk:.0f}mm（请检查是否被其他校准窗口占用了串口）",
+                            bin_name=park_bin,
+                        )
+                return ArmActionResult(
+                    True, 0, final, time.perf_counter() - t0, "park",
+                    f"已安全停放到 {park_bin} 上方（不挡相机）", bin_name=park_bin,
+                )
+            except Exception as exc:
+                return ArmActionResult(False, -99, None, time.perf_counter() - t0, "park", _format_serial_hint(exc), bin_name=park_bin)
+            finally:
+                try:
+                    mc.close()
+                except Exception:
+                    pass
 
     def pick_and_place(
         self,
@@ -566,13 +1011,92 @@ class RealArmController:
         *,
         bin_name: Optional[str] = None,
         hover_only: bool = False,
+        visual_level_cb=None,
+        anchor_aruco1_q: Optional[Sequence[float]] = None,
+        anchor_aruco_map: Optional[dict[Any, Any]] = None,
+        log_cb=None,
     ) -> ArmActionResult:
         t0 = time.perf_counter()
         import arm_util as au
 
+        def emit(text: str) -> None:
+            if callable(log_cb):
+                try:
+                    log_cb(text)
+                except Exception:
+                    pass
+
+        from .auto_stereo import AutoStereoDLT
+
         dx, dy, ori = load_tool_offset(self.tool_path)
-        self.orientation = ori
-        target_xy = [float(point_xyz_mm[0]) - dx, float(point_xyz_mm[1]) - dy]
+        comp = SpatialCompensationModel.load_default(DEFAULT_COMP_PATH, self.tool_path)
+        auto_dlt = AutoStereoDLT.load_default()
+        if auto_dlt is not None:
+            # 免手拖全自动 3D 双目 DLT 模式：直接工作在机械臂基座真实毫米系，彻底摆脱旧 dual_cam0/1 畸变与手拖标定！
+            q_for_xy, dq_anchor, drift_meta = auto_dlt.apply_bump_recovery(
+                point_xyz_mm, anchor_aruco_map, anchor_aruco1_q
+            )
+            if dq_anchor is not None and (
+                abs(dq_anchor[0]) >= 0.8 or abs(dq_anchor[1]) >= 0.8 or float(drift_meta.get("rot_deg", 0.0)) >= 0.5
+            ):
+                emit(
+                    f"[双码防撞镜头纠偏] {drift_meta.get('mode')} | 镜头转角={drift_meta.get('rot_deg', 0):.1f}° "
+                    f"残差={drift_meta.get('rmse_mm', 0):.2f}mm | 等效ΔQ=({dq_anchor[0]:+.1f},{dq_anchor[1]:+.1f},{dq_anchor[2]:+.1f})mm，已自动抵消！"
+                )
+            ori = list(auto_dlt.table_level_ori)
+            self.orientation = ori
+            pick_ori = list(ori)
+            ff_ori = list(ori)
+            tip_x, tip_y = float(q_for_xy[0]), float(q_for_xy[1])
+            tx, ty = auto_dlt.predict_flange_xy(q_for_xy, current_ori=pick_ori)
+            target_xy = [float(tx), float(ty)]
+            bz_info = auto_dlt.estimate_layer_info(q_for_xy)
+            # 跳过依赖旧畸变 dual_cam0/1.json 的 LED 调平，直接信任由真实桌面法向量解出的 0 秒垂直姿态！
+            visual_level_cb = None
+            emit(
+                f"[免手拖3D双目DLT] {auto_dlt.describe()} | 真实3D=({q_for_xy[0]:.1f},{q_for_xy[1]:.1f},{q_for_xy[2]:.1f})mm | "
+                f"真实高≈{bz_info['h_real_mm']:.1f}mm({bz_info['layers']}层) -> 目标法兰=({target_xy[0]:.1f},{target_xy[1]:.1f}), "
+                f"桌面垂直姿=({pick_ori[0]:.1f}°,{pick_ori[1]:.1f}°)"
+            )
+        else:
+            if comp.mode != "tool_xy_fallback" and comp.ref_ori:
+                ori = list(comp.ref_ori)
+            self.orientation = ori
+            pick_ori = list(ori)
+            # 1) 先在原始相机坐标系下用木板零曲面校验异常 Qz（与 board_z_model 同坐标系，杜绝撞镜头重标 A 后坐标系错位！）
+            bz_info = comp.predict_board_height_mm(point_xyz_mm, anchor_aruco1_q=anchor_aruco1_q)
+            q_sanitized, qz_guard_msg = comp.sanitize_block_q_with_board_z(point_xyz_mm, anchor_aruco1_q=anchor_aruco1_q)
+            if qz_guard_msg:
+                emit(f"[{qz_guard_msg}]")
+            # 2) 再用固定桌面 ArUco#1/#2 3D 角点刚体变换，同步消除相机碰撞引起的旋转 + 3D 平移！
+            q_for_xy, dq_anchor, drift_meta = comp.apply_aruco_rigid_drift(
+                q_sanitized, anchor_aruco1_q, current_aruco_map=anchor_aruco_map
+            )
+            if dq_anchor is not None and (
+                abs(dq_anchor[0]) >= 0.8 or abs(dq_anchor[1]) >= 0.8 or float(drift_meta.get("rot_deg", 0.0)) >= 0.5
+            ):
+                emit(
+                    f"[ArUco3D防撞镜头纠偏] {drift_meta.get('mode')} | 镜头转角={drift_meta.get('rot_deg', 0):.1f}° "
+                    f"残差={drift_meta.get('rmse_mm', 0):.2f}mm | 等效ΔQ=({dq_anchor[0]:+.1f},{dq_anchor[1]:+.1f},{dq_anchor[2]:+.1f})mm，已自动抵消！"
+                )
+            base_ori = list(ori)
+            tx, ty = comp.predict_flange_xy(q_for_xy, current_ori=base_ori, current_rz=base_ori[2])
+            target_xy = [float(tx), float(ty)]
+            tip_x, tip_y = target_xy[0], target_xy[1]
+            ff_ori = comp.predict_feedforward_ori(target_xy[0], target_xy[1], rz_deg=pick_ori[2])
+            if ff_ori is not None:
+                tz_ff = euler_xyz_deg_to_rot(ff_ori)[:, 2]
+                if float(tz_ff[2]) > 0.0:
+                    tz_ff = -tz_ff
+                if DEFAULT_IK_SOLVER.solve_ik_5dof([target_xy[0], target_xy[1], 108.0], tool_z_axis=tz_ff, prefer_continuous=False, min_margin_deg=0.5) is not None:
+                    pick_ori = list(ff_ori)
+                    ori = list(ff_ori)
+                    emit(f"[5点前馈倾角] 0秒预摆正 -> 姿态=({pick_ori[0]:.1f}°, {pick_ori[1]:.1f}°, {pick_ori[2]:.1f}°)")
+            bz_s = f" | 木板消Qz真实高≈{bz_info['h_real_mm']:.1f}mm({bz_info['layers']}层)" if bz_info is not None else ""
+            emit(
+                f"[全空间补偿] {comp.describe()} | Q=({q_for_xy[0]:.1f},{q_for_xy[1]:.1f},{q_for_xy[2]:.1f}){bz_s} "
+                f"-> 目标法兰=({target_xy[0]:.1f},{target_xy[1]:.1f})"
+            )
         fast_z_cfg = float(self.cfg.get("fast_z", 180.0))
         floor_z = float(self.cfg.get("pick_floor_z", 120.0))
         max_drift = float(self.cfg.get("max_ori_drift_deg", 10.0))
@@ -597,68 +1121,200 @@ class RealArmController:
             dest_xy, dest_ori = [137.5, 172.7], list(ori)
 
         steps: list[str] = [f"target_flange_xy=({target_xy[0]:.1f},{target_xy[1]:.1f})"]
+        self._cancel_event.clear()
+        with self._serial_lock:
+            return self._pick_and_place_locked(
+                point_xyz_mm, target_xy, tip_x, tip_y, ori, pick_ori, ff_ori, comp, bz_info,
+                dest_xy, dest_ori, bin_pose, target_bin, fast_z_cfg, floor_z, max_drift,
+                hover_only, visual_level_cb, emit, steps, t0,
+            )
+
+    def _pick_and_place_locked(
+        self,
+        point_xyz_mm, target_xy, tip_x, tip_y, ori, pick_ori, ff_ori, comp, bz_info,
+        dest_xy, dest_ori, bin_pose, target_bin, fast_z_cfg, floor_z, max_drift,
+        hover_only, visual_level_cb, emit, steps, t0,
+    ) -> ArmActionResult:
+        import arm_util as au
+
         mc = self._open()
         holding = False
         pick_xy = None
         z_contact = None
-        az = 220.0
+        az = 202.0
         start_angles = au.read_angles(mc)
 
         try:
             au.set_pump(mc, False)
-            # 1. 找到目标上方安全可达高度并移到上方
-            az = self._safe_approach_z(
-                mc, target_xy, ori,
-                candidates=(260.0, 250.0, 240.0, 230.0, 220.0, 210.0, 200.0, 190.0, 180.0),
+            # 0.5 多分支 5-DOF 全行程逆解预规划：J1~J5 解位置与竖直度（近角点仅允许 <=5.5° 微倾，防吸盘漏气！），
+            #     J6 独立解耦锁死气管世界朝向防缠绕防扫块！两层叠块按 z_target=140mm 规划，绝不为了迁就 107mm 把二层吸嘴掰歪 9°！
+            using_5dof_plan = False
+            using_tilt_fallback = False
+            plan_5dof: Optional[dict[str, Any]] = None
+            cur_ang_chk = au.read_angles(mc)
+            hose_lock_az = (
+                flange_world_azimuth_deg(cur_ang_chk)
+                if cur_ang_chk is not None
+                else float(ori[2])
             )
-            if az is None:
-                return ArmActionResult(
-                    False, 32, au.read_coords(mc), time.perf_counter() - t0, "approach",
-                    "目标上方没有可达高度", bin_name=target_bin,
-                    target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
-                )
+            # 保留 5 点前馈倾角的笔直轴向作为首选规划轴，避免固件受限切入 5-DOF 时冲掉前馈倾角！
+            pref_tz = euler_xyz_deg_to_rot(pick_ori)[:, 2]
+            if float(pref_tz[2]) > 0.0:
+                pref_tz = -pref_tz
+            z_plan_target = 140.0 if (bz_info is not None and float(bz_info.get("h_real_mm", 0.0)) >= 62.0) else 112.0
+            traj_plan = DEFAULT_IK_SOLVER.plan_vertical_pick_trajectory(
+                [tip_x, tip_y],
+                z_high=202.0,
+                z_hover=168.0,
+                z_target=z_plan_target,
+                z_floor=floor_z,
+                step_mm=2.0,
+                tool_z_axis=pref_tz,
+                current_angles=cur_ang_chk,
+                lock_world_hose_az_deg=hose_lock_az,
+                allow_tilt_fallback=True,
+                nozzle_length_mm=comp.nozzle_length_mm,
+            )
+            if traj_plan is not None and (traj_plan["branch"] == "reverse_shoulder" or float(traj_plan.get("tilt_deg", 0.0)) > 0.1):
+                using_5dof_plan = True
+                using_tilt_fallback = float(traj_plan.get("tilt_deg", 0.0)) > 0.1
+                plan_5dof = traj_plan
+                target_xy = [float(v) for v in traj_plan["flange_xy_used"]]
+                pick_ori = list(traj_plan["hover_ori"])
+                ori = list(pick_ori)
+                if using_tilt_fallback:
+                    emit(
+                        f"[近距微倾避限位+J6防扭管] 严格竖直接近 J3 限位，自动采用 {traj_plan['tilt_deg']:.1f}° 腕部外展微倾 + "
+                        f"吸嘴杠杆补偿 -> 法兰=({target_xy[0]:.1f},{target_xy[1]:.1f})（吸嘴尖端 0 偏移，余量={traj_plan['min_margin_deg']}°, "
+                        f"悬停z={traj_plan['hover_z']}mm, 可下压至 z={traj_plan['z_min_reached']}mm）"
+                    )
+                    steps.append(f"multi_branch(tilt={traj_plan['tilt_deg']}deg,margin={traj_plan['min_margin_deg']}deg)")
+                else:
+                    emit(
+                        f"[多分支5-DOF逆解+J6防扭管] 近距自动启用【反手高余量分支】并锁死气管世界朝向 {hose_lock_az:+.0f}° "
+                        f"（最小余量={traj_plan['min_margin_deg']}°, 肘高={traj_plan['min_elbow_z_mm']}mm, "
+                        f"可连续下压至 z={traj_plan['z_min_reached']}mm）"
+                    )
+                    steps.append(f"multi_branch(reverse,hose={hose_lock_az:+.0f}deg,margin={traj_plan['min_margin_deg']}deg)")
+            elif cur_ang_chk is not None and traj_plan is not None:
+                # 若旧固件固定 rz 在高空或底部无解，也直接切到 5-DOF 规划结果（彻底消除 code=32 假不可达！）
+                ik_115 = mc.solve_inv_kinematics([target_xy[0], target_xy[1], 115.0] + pick_ori, cur_ang_chk)
+                az_chk = self._safe_approach_z(mc, target_xy, pick_ori, candidates=(202.0, 200.0, 195.0, 185.0))
+                if (az_chk is None) or (not _angles_within_limits(ik_115)) or abs(float(ik_115[2])) > 148.5:
+                    using_5dof_plan = True
+                    plan_5dof = traj_plan
+                    pick_ori = list(traj_plan["hover_ori"])
+                    ori = list(pick_ori)
+                    emit(
+                        f"[多分支5-DOF逆解+J6防扭管] 固件固定姿态受限，自动接管正向最优轨迹 "
+                        f"（rz={pick_ori[2]:.0f}°, 最小余量={traj_plan['min_margin_deg']}°, 可下压至 z={traj_plan['z_min_reached']}mm）"
+                    )
+                    steps.append(f"multi_branch(fwd_5dof,rz={pick_ori[2]:.0f})")
 
-            if self._safe_move_to(mc, [target_xy[0], target_xy[1], az], ori, 15) is None:
-                return ArmActionResult(
-                    False, 32, au.read_coords(mc), time.perf_counter() - t0, "hover",
-                    "目标上方 IK 无解或超限", bin_name=target_bin,
-                    target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
-                )
-            steps.append(f"hover_z({az:.0f})")
-
-            # 2. 快下到安全预接触高度（默认 165）并做 XY 闭环微调
-            fast_z = min(fast_z_cfg, az - 10.0) if az > fast_z_cfg + 10.0 else az
-            if abs(az - fast_z) > 2.0:
-                if self._safe_move_to(mc, [target_xy[0], target_xy[1], fast_z], ori, 16) is None:
+            # 1 & 2. 移到目标上方并进入预接触悬停位（出发前先纯垂直拔高 + 全连杆两层禁飞区校核！）
+            if using_5dof_plan and plan_5dof is not None:
+                # 先在当前位置纯垂直抬至安全夹层 (202mm，下越两层叠块、上避 295mm 吊装相机！)
+                self._pure_vertical_lift(mc, target_z=202.0, min_safe_z=195.0, speed=15, log_cb=emit)
+                az = float(plan_5dof["high_z"])
+                hi_angs = [float(v) for v in plan_5dof["high_angles"]]
+                hov_angs = [float(v) for v in plan_5dof["hover_angles"]]
+                ang_now = au.read_angles(mc)
+                if ang_now is not None:
+                    ok_p5, mfz, mtz, mlz = check_joint_path_workspace_clearance(ang_now, hi_angs, holding_block=False)
+                    if not ok_p5:
+                        emit(f"[禁飞区安全绕行] 5-DOF直飞逼近禁飞区({mfz}/{mtz}/{mlz}mm)，先经安全中继 {SAFE_MID_XYZ}！")
+                        c_mid = au.read_coords(mc)
+                        self._safe_move_to(mc, list(SAFE_MID_XYZ), [179.0, 0.0, float(c_mid[5]) if c_mid else 136.0], 15)
+                mc.send_angles(hi_angs, 15, _async=True)
+                au.wait_angles(mc, hi_angs, tol=2.5, timeout=14.0, poll=0.15)
+                steps.append(f"plan5_high_z({az:.0f})")
+                mc.send_angles(hov_angs, 14, _async=True)
+                au.wait_angles(mc, hov_angs, tol=2.5, timeout=12.0, poll=0.15)
+                aligned = au.read_coords(mc)
+                if aligned is None:
                     return ArmActionResult(
-                        False, 32, au.read_coords(mc), time.perf_counter() - t0, "fast_descend",
-                        "快下 IK 无解或超限", bin_name=target_bin,
+                        False, -3, None, time.perf_counter() - t0, "hover",
+                        "5-DOF 分支悬停后读不到坐标", bin_name=target_bin,
                         target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
                     )
-            aligned = au.align_xy(mc, target_xy, ori, speed=8, tol=0.6, rounds=3)
-            if aligned is None:
-                return ArmActionResult(
-                    False, -3, au.read_coords(mc), time.perf_counter() - t0, "align_xy",
-                    "XY 闭环修正失败", bin_name=target_bin,
-                    target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
+                pick_ori = [float(v) for v in aligned[3:6]]
+                ori = list(pick_ori)
+                descend_cmd_xy = [float(aligned[0]), float(aligned[1])]
+                steps.append(f"plan5_hover({aligned[0]:.1f},{aligned[1]:.1f},{aligned[2]:.1f})")
+            else:
+                az = self._safe_approach_z(
+                    mc, target_xy, ori,
+                    candidates=(202.0, 200.0, 195.0, 190.0, 185.0, 180.0),
                 )
-            drift = max(au.ang_diff(aligned[3 + i], ori[i]) for i in range(3))
-            if drift > max_drift:
-                if self._safe_move_to(mc, [target_xy[0], target_xy[1], aligned[2]], ori, 14, tol_deg=3.0) is not None:
-                    aligned = au.align_xy(mc, target_xy, ori, speed=8, tol=0.8, rounds=2) or au.read_coords(mc)
-                    if aligned is not None:
-                        drift = max(au.ang_diff(aligned[3 + i], ori[i]) for i in range(3))
+                if az is None:
+                    return ArmActionResult(
+                        False, 32, au.read_coords(mc), time.perf_counter() - t0, "approach",
+                        "目标上方没有可达高度", bin_name=target_bin,
+                        target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
+                    )
 
-            steps.append(f"align_xy(drift={drift:.1f}deg)")
-            if drift > max_drift:
-                actual_ori = [round(v, 1) for v in aligned[3:6]]
-                want_ori = [round(v, 1) for v in ori]
-                return ArmActionResult(
-                    False, -4, aligned, time.perf_counter() - t0, "ori_check",
-                    f"腕部姿态偏差过大 ({drift:.1f}° > {max_drift}°)，实际={actual_ori} 期望={want_ori}，请先点右上角【停放避让(binD)】再试",
-                    bin_name=target_bin, target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)],
-                    trajectory=steps,
+                moved_az = self._safe_high_transit(
+                    mc, target_xy, ori, az, holding_block=False, speed=15, log_cb=emit
                 )
+                if moved_az is None:
+                    return ArmActionResult(
+                        False, 32, au.read_coords(mc), time.perf_counter() - t0, "hover",
+                        "目标上方 IK 无解或超限", bin_name=target_bin,
+                        target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
+                    )
+                # 高空到位后立刻锁死实际 rz：杜绝下面从 z=260 降到 z=168 时 J6 解除防甩管钳位突然甩管撞飞叠块！
+                ori[2] = float(moved_az[5])
+                pick_ori[2] = float(moved_az[5])
+                steps.append(f"hover_z({az:.0f},rz={ori[2]:.0f})")
+
+                # 2. 快下到安全预接触高度（默认 176，对抗远角 -8mm 自重下垂，确保实际高度 >= 166mm 远离两层叠块顶面 154mm！）
+                fast_z = min(fast_z_cfg, az - 10.0) if az > fast_z_cfg + 10.0 else az
+                if abs(az - fast_z) > 2.0:
+                    moved_fz = self._safe_move_to(mc, [target_xy[0], target_xy[1], fast_z], ori, 16)
+                    if moved_fz is None:
+                        return ArmActionResult(
+                            False, 32, au.read_coords(mc), time.perf_counter() - t0, "fast_descend",
+                            "快下 IK 无解或超限", bin_name=target_bin,
+                            target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
+                        )
+                    ori[2] = float(moved_fz[5])
+                    pick_ori[2] = float(moved_fz[5])
+                aligned, descend_cmd_xy = self._align_xy_integral(mc, target_xy, ori, speed=10, tol=0.5, rounds=5)
+                if aligned is None:
+                    return ArmActionResult(
+                        False, -3, au.read_coords(mc), time.perf_counter() - t0, "align_xy",
+                        "XY 闭环修正失败", bin_name=target_bin,
+                        target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
+                    )
+                # 实测防下垂兜底：若远角自重下垂导致实际 z < 166mm（离两层叠块太近），立刻闭环补抬回实际 z>=168mm！
+                if float(aligned[2]) < 166.0:
+                    z_boost = min(az - 5.0, float(aligned[2]) + (169.0 - float(aligned[2])) * 1.4)
+                    m_up = self._safe_move_to(mc, [descend_cmd_xy[0], descend_cmd_xy[1], z_boost], ori, 14)
+                    if m_up is not None:
+                        aligned = m_up
+                # 仅检查竖直倾角漂移 (rx, ry)；若 _safe_move_to 因防 J6 甩管把 rz 钳在同侧，直接同步当前实际 rz
+                ori[2] = float(aligned[5])
+                pick_ori[2] = float(aligned[5])
+                drift = max(au.ang_diff(aligned[3 + i], ori[i]) for i in range(2))
+                if drift > max_drift:
+                    if self._safe_move_to(mc, [descend_cmd_xy[0], descend_cmd_xy[1], aligned[2]], ori, 14, tol_deg=3.0) is not None:
+                        aligned2, descend_cmd_xy = self._align_xy_integral(mc, target_xy, ori, speed=10, tol=0.6, rounds=3)
+                        aligned = aligned2 or au.read_coords(mc)
+                        if aligned is not None:
+                            ori[2] = float(aligned[5])
+                            pick_ori[2] = float(aligned[5])
+                            drift = max(au.ang_diff(aligned[3 + i], ori[i]) for i in range(2))
+
+                steps.append(f"align_xy(drift={drift:.1f}deg)")
+                if drift > max_drift:
+                    actual_ori = [round(v, 1) for v in aligned[3:6]]
+                    want_ori = [round(v, 1) for v in ori]
+                    return ArmActionResult(
+                        False, -4, aligned, time.perf_counter() - t0, "ori_check",
+                        f"腕部姿态偏差过大 ({drift:.1f}° > {max_drift}°)，实际={actual_ori} 期望={want_ori}，请先点右上角【停放避让(binD)】再试",
+                        bin_name=target_bin, target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)],
+                        trajectory=steps,
+                    )
 
             if hover_only:
                 return ArmActionResult(
@@ -667,75 +1323,274 @@ class RealArmController:
                     target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
                 )
 
-            # 3. 关泵相对基线轻触下压，贴住表面后再开泵吸附（避免空中误吸和过度压扁软吸嘴）
-            contact, status, _, base_lag = self._descend_soft_touch(
-                mc, (aligned[0], aligned[1]), ori, aligned[2], floor_z,
-                step_mm=1.5, speed=10, settle_s=0.30, rel_lag_thresh_mm=2.0,
-            )
+            # 3. 先摆正再下压：
+            #    - 若已标定 z=166mm 高空调平零点 (high_z_tilt_ref.json)：无论单块还是双层叠块，统一先在 z≈166mm
+            #      安全高空完成视觉闭环摆正，随后一口气平稳轻触下压！
+            #    - 若尚未标定高空零点：自动退回到两段安全探高（166->143 遇叠块秒刹车，无叠块再于 143 调平）。
+            from .led_tilt_probe import load_high_z_tilt_ref
+
+            has_high_z_ref = load_high_z_tilt_ref() is not None
+            contact: Optional[list[float]] = None
+            status = "floor_reached"
+            base_lag: Optional[float] = None
+            need_stage2_descend = True
+
+            def _apply_visual_level_at_current() -> None:
+                nonlocal pick_ori, target_xy, aligned, descend_cmd_xy
+                try:
+                    lvl = visual_level_cb(mc, [aligned[0], aligned[1], aligned[2]], pick_ori, emit)
+                except Exception as exc:
+                    emit(f"[视觉调平异常] {exc}（安全保留原姿态继续）")
+                    lvl = None
+                if isinstance(lvl, dict) and lvl.get("ok") and lvl.get("leveled_ori"):
+                    pick_ori = [float(v) for v in lvl["leveled_ori"]]
+                    steps.append(f"visual_level({lvl.get('message', 'ok')})")
+                    # 视觉调平把物理吸嘴从歪斜调成真正竖直：此时应以“相机实测法向量变化量 Δn”而不是“舵机编码器角 R(pick_ori)”算微调，
+                    # 避免把舵机本身下垂补偿角误当成真实歪斜多平移 5~10mm！
+                    comp_shift = [0.0, 0.0]
+                    fn = lvl.get("final_normal")
+                    in_n = lvl.get("init_normal")
+                    if fn is not None and in_n is not None:
+                        d_tilt = comp.tilt_lever_shift_xy(fn, in_n)
+                        # 只在视觉真把歪斜改小 > 1.5° 时才补偿对应尖端微移（上限 6mm 防误拉）
+                        if math.hypot(float(d_tilt[0]), float(d_tilt[1])) >= 1.5:
+                            mag_d = math.hypot(float(d_tilt[0]), float(d_tilt[1]))
+                            if mag_d > 6.0:
+                                d_tilt = d_tilt * (6.0 / mag_d)
+                            comp_shift[0] += float(d_tilt[0])
+                            comp_shift[1] += float(d_tilt[1])
+                            emit(f"[视觉调平Δn尖端微补] L={comp.nozzle_length_mm:.0f}mm -> Δxy=({d_tilt[0]:+.1f}, {d_tilt[1]:+.1f}) mm")
+                    f_led = lvl.get("final_led_xyz")
+                    if f_led is not None:
+                        vtrim = comp.compute_visual_xy_trim(point_xyz_mm, f_led, max_trim_mm=12.0)
+                        if vtrim is not None:
+                            comp_shift[0] += float(vtrim[0])
+                            comp_shift[1] += float(vtrim[1])
+                            emit(f"[LED闭环XY微调] Δxy=({vtrim[0]:+.1f}, {vtrim[1]:+.1f}) mm")
+                    if abs(comp_shift[0]) > 0.3 or abs(comp_shift[1]) > 0.3:
+                        mag = (comp_shift[0] ** 2 + comp_shift[1] ** 2) ** 0.5
+                        if mag > 14.0:
+                            comp_shift[0] *= 14.0 / mag
+                            comp_shift[1] *= 14.0 / mag
+                        cand_xy = [target_xy[0] + comp_shift[0], target_xy[1] + comp_shift[1]]
+                    else:
+                        cand_xy = list(target_xy)
+                    tz_chk = euler_xyz_deg_to_rot(pick_ori)[:, 2]
+                    if float(tz_chk[2]) > 0.0:
+                        tz_chk = -tz_chk
+                    chk_bot = DEFAULT_IK_SOLVER.solve_ik_5dof(
+                        [cand_xy[0], cand_xy[1], 108.0],
+                        tool_z_axis=tz_chk,
+                        prefer_continuous=False,
+                        min_margin_deg=0.5,
+                    )
+                    if chk_bot is None:
+                        emit("[调平防限位回退] 调平后姿态在底部 z=108mm 接近 J3 限位，自动恢复原竖直姿态继续下压！")
+                        pick_ori = list(ori)
+                        self._safe_move_to(mc, [target_xy[0], target_xy[1], aligned[2]], pick_ori, 14)
+                    else:
+                        target_xy = cand_xy
+                        if abs(comp_shift[0]) > 0.3 or abs(comp_shift[1]) > 0.3:
+                            steps.append(f"comp_xy({comp_shift[0]:+.1f},{comp_shift[1]:+.1f})")
+                        re_aligned, descend_cmd_xy = self._align_xy_integral(mc, target_xy, pick_ori, speed=10, tol=0.5, rounds=4)
+                        if re_aligned is not None:
+                            aligned = re_aligned
+                elif isinstance(lvl, dict):
+                    steps.append(f"visual_level_skip({lvl.get('message', '-')})")
+
+            in_led_sweet_spot = (168.0 <= float(target_xy[0]) <= 208.0) and (-36.0 <= float(target_xy[1]) <= 26.0)
+            z_trace_used: list[dict[str, Any]] = []
+            if callable(visual_level_cb) and (not using_tilt_fallback):
+                if ff_ori is not None and not in_led_sweet_spot:
+                    emit(
+                        f"[5点前馈接管边缘调平] 目标 ({target_xy[0]:.0f},{target_xy[1]:.0f}) 位于双目边缘外推区，"
+                        "直接信任 5 点前馈倾角 0 秒下压（避免高空边缘假倾角原地试探蹭块）！"
+                    )
+                    steps.append("ff_tilt_edge_direct")
+                elif has_high_z_ref:
+                    # 统一先在安全高空 z≈166~172mm 精确摆正（严禁降到 164mm 以下以免蹭到两层叠块！）
+                    if float(aligned[2]) > 173.0:
+                        m_lz = self._safe_move_to(mc, [descend_cmd_xy[0], descend_cmd_xy[1], 168.0], pick_ori, 14)
+                        if m_lz is not None:
+                            aligned = m_lz
+                    _apply_visual_level_at_current()
+                elif float(aligned[2]) > 145.0:
+                    emit(f"[两段安全探高] 从 z={aligned[2]:.1f}mm 轻触探测至 143mm（遇双层叠块立刻轻触刹车，无叠块再于 143mm 视觉调平）...")
+                    c1, st1, zt1, bl1 = self._descend_soft_touch(
+                        mc, (descend_cmd_xy[0], descend_cmd_xy[1]), pick_ori, aligned[2], 143.0,
+                        step_mm=1.5, speed=12, settle_s=0.35, rel_lag_thresh_mm=2.0,
+                        use_5dof_ik=True, force_5dof_ik=using_5dof_plan,
+                        lock_world_hose_az_deg=hose_lock_az, log_cb=emit,
+                    )
+                    if st1 != "floor_reached":
+                        contact, status, base_lag, z_trace_used = c1, st1, bl1, zt1
+                        need_stage2_descend = False
+                        if c1 is not None and st1.startswith("contact_"):
+                            emit(f"[检测到叠块顶面] 已在 z={c1[2]:.1f}mm 轻触刹车，直接开泵吸取！")
+                    else:
+                        if c1 is not None:
+                            aligned = c1
+                        _apply_visual_level_at_current()
+                else:
+                    _apply_visual_level_at_current()
+
+            # 当免手拖 3D 双目 DLT 生效时，已知目标真实 3D 高度 Z_real（实测法兰触碰 = Z_real + 73mm ±3mm），
+            # 设触碰有效上限 = Z_real + 92mm（留足 19mm 裕量），1 层块在 152mm 半空彻底免疫虚空开吸！
+            dlt_contact_ceiling = None
+            if bz_info is not None and "table_z_mm" in bz_info:
+                z_obj_real = float(bz_info["table_z_mm"]) + float(bz_info["h_real_mm"])
+                dlt_contact_ceiling = max(126.0, min(176.0, z_obj_real + 92.0))
+
+            if need_stage2_descend:
+                contact, status, z_trace_used, base_lag = self._descend_soft_touch(
+                    mc, (descend_cmd_xy[0], descend_cmd_xy[1]), pick_ori, aligned[2], floor_z,
+                    step_mm=1.5, speed=12, settle_s=0.35, rel_lag_thresh_mm=2.0,
+                    use_5dof_ik=True, force_5dof_ik=using_5dof_plan,
+                    lock_world_hose_az_deg=hose_lock_az,
+                    contact_z_ceiling=dlt_contact_ceiling,
+                    log_cb=emit,
+                )
             steps.append(f"soft_touch({status},z={contact[2]:.1f})" if contact is not None else f"soft_touch({status})")
+            if status == "cancelled":
+                au.set_pump(mc, False)
+                return ArmActionResult(
+                    False, -98, contact or au.read_coords(mc), time.perf_counter() - t0, "cancelled",
+                    "已响应安全急停中止下压并关泵", bin_name=target_bin,
+                    target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)], trajectory=steps,
+                )
             if contact is None or status == "read_fail":
                 au.set_pump(mc, False)
-                self._safe_move_to(mc, [aligned[0], aligned[1], az], ori, 15)
+                self._pure_vertical_lift(mc, target_z=202.0, min_safe_z=195.0, speed=14, log_cb=emit)
                 return ArmActionResult(
                     False, -5, au.read_coords(mc), time.perf_counter() - t0, "descend",
-                    f"下压中读不到坐标 ({status})，已关泵回撤",
+                    f"下压中读不到坐标 ({status})，已关泵原地垂直回撤",
                     bin_name=target_bin, target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)],
                     trajectory=steps,
                 )
             if status == "floor_reached":
                 au.set_pump(mc, False)
-                self._safe_move_to(mc, [aligned[0], aligned[1], az], ori, 15)
+                self._pure_vertical_lift(mc, target_z=202.0, min_safe_z=195.0, speed=14, log_cb=emit)
                 return ArmActionResult(
                     False, -6, contact, time.perf_counter() - t0, "descend",
-                    f"降到安全下限 z={floor_z:.0f}mm 仍未触及物块（实际z={contact[2]:.1f}mm），未开泵，已安全回撤",
+                    f"降到安全下限 z={floor_z:.0f}mm 仍未触及物块（实际z={contact[2]:.1f}mm），未开泵，已原地垂直安全回撤",
+                    bin_name=target_bin, target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)],
+                    trajectory=steps,
+                )
+            # 严禁在半空因关节限位/姿态漂移/IK无解误开泵空吸：
+            #   - 任何 blocked_*（含 blocked_error / blocked_drift）或 no_ik_or_limit 一律禁止开泵！
+            #   - 只要是真实物理轻触 contact_soft_lag / contact_soft_stall 且 z <= 164mm，单层(112~122)与两层叠块(141~156)均放行开泵
+            #     （不再用远右边缘存在比例压缩的 h_real 去误拦真实的两层叠块轻触！）。
+            max_contact_z = float(self.cfg.get("max_contact_z", 164.0))
+            if status.startswith("blocked_") or status == "no_ik_or_limit" or float(contact[2]) > max_contact_z:
+                au.set_pump(mc, False)
+                try:
+                    mc.clear_error_information()
+                except Exception:
+                    pass
+                self._pure_vertical_lift(mc, target_z=202.0, min_safe_z=195.0, speed=14, log_cb=emit)
+                return ArmActionResult(
+                    False, -7, contact, time.perf_counter() - t0, "descend_limit",
+                    f"在 z={contact[2]:.1f}mm 触发关节限位/异常 ({status})，已禁止开泵并原地垂直安全回撤（允许真实触碰高度 <= {max_contact_z:.0f}mm）",
                     bin_name=target_bin, target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)],
                     trajectory=steps,
                 )
 
-            # 贴合成功 -> 稳住再开泵，稍停 0.6s 建负压吸牢
+            # 贴合成功 -> 先开泵建负压，再仅给 1 步受控 -2.5mm 硅胶褶皱贴合轻压（既彻底贴严不漏气，又绝不狠摁 9mm 压塌叠块！）
             try:
                 mc.clear_error_information()
             except Exception:
                 pass
-            au.hold_current(mc, ori)
+            if len(contact) >= 6:
+                pick_ori[2] = float(contact[5])
             au.set_pump(mc, True)
-            time.sleep(0.6)
+            time.sleep(0.20)
+            last_cmd_z = float(z_trace_used[-1]["z_cmd"]) if z_trace_used else float(contact[2])
+            # 轻触刹车时软硅胶吸盘已贴合 2mm，开泵后再补微幅 -1.0mm 贴边即锁紧负压，绝不压扁吸嘴！
+            z_seal = max(float(floor_z) - 2.0, min(float(contact[2]) - 1.0, last_cmd_z - 1.0))
+            cur_seal_ang = au.read_angles(mc)
+            if cur_seal_ang is not None:
+                seal_ik = None
+                if not using_5dof_plan:
+                    ik_s = mc.solve_inv_kinematics(
+                        [descend_cmd_xy[0], descend_cmd_xy[1], z_seal] + [float(v) for v in pick_ori],
+                        cur_seal_ang,
+                    )
+                    if _angles_within_limits(ik_s) and abs(float(ik_s[2])) <= 148.5:
+                        seal_ik = [float(v) for v in ik_s]
+                if seal_ik is None:
+                    tz_s = euler_xyz_deg_to_rot(pick_ori)[:, 2]
+                    if float(tz_s[2]) > 0.0:
+                        tz_s = -tz_s
+                    sol_s = DEFAULT_IK_SOLVER.solve_ik_5dof(
+                        [descend_cmd_xy[0], descend_cmd_xy[1], z_seal],
+                        tool_z_axis=tz_s,
+                        seed_angles=cur_seal_ang,
+                        prefer_continuous=True,
+                        lock_world_hose_az_deg=hose_lock_az,
+                        min_margin_deg=0.5,
+                    )
+                    if sol_s is not None:
+                        seal_ik = [float(v) for v in sol_s.angles_deg]
+                if seal_ik is not None:
+                    mc.send_angles(seal_ik, 8, _async=True)
+                    time.sleep(0.35)
+            time.sleep(0.55)
 
             z_contact = float(contact[2])
-            pick_xy = [float(aligned[0]), float(aligned[1])]
+            pick_xy = [float(contact[0]), float(contact[1])]
             holding = True
 
-            # 4. 抬起并移到指定箱子上方
-            dest_az = self._safe_approach_z(
-                mc, dest_xy, dest_ori,
-                candidates=(240.0, 230.0, 220.0, 210.0, 200.0, 190.0, 180.0, 170.0, 160.0, 150.0),
-            )
-            if dest_az is None:
-                dest_ori = list(ori)
-                dest_az = self._safe_approach_z(
-                    mc, dest_xy, dest_ori,
-                    candidates=(240.0, 230.0, 220.0, 210.0, 200.0, 190.0, 180.0, 170.0, 160.0, 150.0),
+            # 4. 硬规则：吸上物块后【必须先原地纯垂直直提至安全夹层 z≈202mm（块底>=84mm高过两层叠块，腕顶<=277mm低于吊装相机！）】，
+            #    绝对不允许低空横向拖拽、也绝不抬太高撞头顶相机！
+            lifted = self._pure_vertical_lift(mc, target_z=204.0, min_safe_z=198.0, speed=12, log_cb=emit)
+            if lifted is None or float(lifted[2]) < 190.0:
+                raise RuntimeError(
+                    f"吸上物块后原地纯垂直提拉高度不足 (z={lifted[2] if lifted else 'None'}mm < 190mm)，禁止横向移动以防撞飞工作区叠块！"
                 )
+            pick_ori[2] = float(lifted[5])
+            steps.append(f"pure_lift({lifted[2]:.0f})")
+
+            cand_dest_oris = [
+                [179.0, 0.0, float(pick_ori[2])],
+                list(pick_ori),
+            ]
+            if bin_pose is not None:
+                cand_dest_oris.append([float(bin_pose["rx"]), float(bin_pose["ry"]), float(pick_ori[2])])
+                cand_dest_oris.append(list(dest_ori))
+            dest_az = None
+            for cand_ori in cand_dest_oris:
+                # 挂块平飞高度封顶 <=204mm（防撞头顶相机）；远箱 binB(r=284mm) 已由外走廊 (135,155,202) 绕入，
+                # 在箱口外侧允许最低 165mm 抵达（远箱球面物理极限约 165mm）
+                z_try = self._safe_approach_z(
+                    mc, dest_xy, cand_ori,
+                    candidates=(204.0, 202.0, 200.0, 195.0, 190.0, 185.0, 175.0, 165.0),
+                )
+                if z_try is not None:
+                    dest_ori = list(cand_ori)
+                    dest_az = z_try
+                    break
             if dest_az is None:
-                raise RuntimeError(f"箱子 {target_bin} 超出可达范围")
+                raise RuntimeError(f"箱子 {target_bin} 超出高空安全可达范围")
 
-            self._safe_move_to(mc, [pick_xy[0], pick_xy[1], az], ori, 12)
-            steps.append(f"lift({az:.0f})")
-            if self._safe_move_to(mc, [dest_xy[0], dest_xy[1], dest_az], dest_ori, 15) is None:
+            moved_dest = self._safe_high_transit(
+                mc, dest_xy, dest_ori, dest_az, holding_block=True, speed=15, log_cb=emit
+            )
+            if moved_dest is None:
                 raise RuntimeError(f"移动到 {target_bin} 上方 IK 无解")
-            steps.append(f"move_{target_bin}({dest_xy[0]:.1f},{dest_xy[1]:.1f},{dest_az:.0f})")
+            # 若 _safe_move_to 触发了防 J6 跨 ±180° 甩管保护，同步锁住当前实际 rz，确保箱口下降也不回甩！
+            dest_ori = [float(dest_ori[0]), float(dest_ori[1]), float(moved_dest[5])]
+            steps.append(f"move_{target_bin}({dest_xy[0]:.1f},{dest_xy[1]:.1f},{dest_az:.0f},rz={dest_ori[2]:.0f})")
 
-            # 5. 在箱子上方闭环下降至 z_contact + 5 释放
-            z_release = z_contact + 5.0
-            au.align_z(mc, dest_xy, dest_ori, z_release, tol=3.0, rounds=3, speed=6)
-            au.align_xy(mc, dest_xy, dest_ori, speed=6, tol=0.5, rounds=3)
-            actual = au.read_coords(mc)
-            if actual is not None and actual[2] < z_release - 5.0:
-                self._safe_move_to(mc, [dest_xy[0], dest_xy[1], z_release + 10.0], dest_ori, 8)
+            # 5. 在箱口安全高度平稳释放（不低于箱子基准 z+25mm 且至少 155mm，彻底杜绝把吸住的木块强行摁进箱底或压碎箱内已有木块！）
+            bin_base_z = float(bin_pose["z"]) if (bin_pose is not None and bin_pose.get("z") is not None) else 130.0
+            z_release = min(dest_az - 10.0, max(155.0, bin_base_z + 25.0))
+            if z_release < dest_az - 3.0:
+                self._safe_move_to(mc, [dest_xy[0], dest_xy[1], z_release], dest_ori, 10, tol_deg=3.0)
             au.set_pump(mc, False)
             holding = False
             time.sleep(0.5)
-            self._safe_move_to(mc, [dest_xy[0], dest_xy[1], dest_az], dest_ori, 15)
+            # 释放后也先原地纯垂直抬起再回停放位（封顶 <=202mm），避免低空刮碰箱沿或撞相机
+            self._pure_vertical_lift(mc, target_z=min(dest_az, 202.0), min_safe_z=195.0, speed=14, log_cb=emit)
             steps.append(f"release_at_{target_bin}")
 
             # 6. 回到 binD 上方安全停放位
@@ -748,25 +1603,22 @@ class RealArmController:
                 trajectory=steps,
             )
         except Exception as exc:
-            # 异常安全回退：先尝试放回原处并确保关泵泄压
+            # 异常安全回退：先关泵泄压；若是急停指令则立刻释放串口交由 emergency_recover 接管，否则原地垂直拔高回停放位
             try:
-                if holding and pick_xy is not None and z_contact is not None:
-                    au.move_to(mc, [pick_xy[0], pick_xy[1], z_contact + 5.0], ori, 8)
                 au.set_pump(mc, False)
                 steps.append("emergency_pump_off")
             except Exception:
                 pass
-            try:
-                if start_angles is not None:
-                    mc.send_angles([float(v) for v in start_angles], 18, _async=True)
-                    au.wait_angles(mc, [float(v) for v in start_angles], timeout=15.0)
-                else:
+            if not self._cancel_event.is_set():
+                try:
+                    self._pure_vertical_lift(mc, target_z=202.0, min_safe_z=195.0, speed=14)
                     self._park_above_bin_d(mc)
-                steps.append("emergency_park")
-            except Exception:
-                pass
+                    steps.append("emergency_park")
+                except Exception:
+                    pass
             return ArmActionResult(
-                False, -99, au.read_coords(mc), time.perf_counter() - t0, "recover",
+                False, -98 if self._cancel_event.is_set() else -99, au.read_coords(mc), time.perf_counter() - t0,
+                "cancelled" if self._cancel_event.is_set() else "recover",
                 _format_serial_hint(exc), bin_name=target_bin,
                 target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)],
                 trajectory=steps,
@@ -790,6 +1642,8 @@ class RealArmController:
         lag_threshold_mm: float = 3.5,
         stall_threshold_mm: float = 0.35,
         suck_hold_s: float = 2.0,
+        visual_level_cb=None,
+        anchor_aruco1_q: Optional[Sequence[float]] = None,
         log_cb=None,
     ) -> tuple[ArmActionResult, dict[str, Any]]:
         """Z 轴贴合诊断测试：先关泵缓慢下压，记录每步 z_cmd/z_act/lag/dz，确认贴住表面后再开泵吸住验证。"""
@@ -803,9 +1657,30 @@ class RealArmController:
                 except Exception:
                     pass
 
+        from .auto_stereo import AutoStereoDLT
+
         dx, dy, ori = load_tool_offset(self.tool_path)
-        self.orientation = ori
-        target_xy = [float(point_xyz_mm[0]) - dx, float(point_xyz_mm[1]) - dy]
+        auto_dlt = AutoStereoDLT.load_default()
+        if auto_dlt is not None:
+            ori = list(auto_dlt.table_level_ori)
+            self.orientation = ori
+            q_rest, dq_anchor, _ = auto_dlt.apply_bump_recovery(point_xyz_mm, None, anchor_aruco1_q)
+            tx, ty = auto_dlt.predict_flange_xy(q_rest, current_ori=ori)
+            target_xy = [float(tx), float(ty)]
+            visual_level_cb = None
+            emit(f"[免手拖3D双目DLT验准] Q=({q_rest[0]:.1f},{q_rest[1]:.1f},{q_rest[2]:.1f}) -> 法兰目标=({tx:.1f},{ty:.1f})")
+        else:
+            comp = SpatialCompensationModel.load_default(DEFAULT_COMP_PATH, self.tool_path)
+            if comp.mode != "tool_xy_fallback" and comp.ref_ori:
+                ori = list(comp.ref_ori)
+            self.orientation = ori
+            q_aligned, dq_anchor = comp.apply_aruco1_drift(point_xyz_mm, anchor_aruco1_q)
+            if dq_anchor is not None and (abs(dq_anchor[0]) >= 0.8 or abs(dq_anchor[1]) >= 0.8):
+                emit(
+                    f"[ArUco#1防支架漂移] 实时漂移 ΔQ=({dq_anchor[0]:+.1f},{dq_anchor[1]:+.1f},{dq_anchor[2]:+.1f})mm，已自动归零纠偏！"
+                )
+            tx, ty = comp.predict_flange_xy(q_aligned, current_ori=ori, current_rz=ori[2])
+            target_xy = [float(tx), float(ty)]
         max_drift = float(self.cfg.get("max_ori_drift_deg", 10.0))
 
         diag: dict[str, Any] = {
@@ -838,16 +1713,18 @@ class RealArmController:
             au.set_pump(mc, False)
             emit(f"[{label}测试] 目标 Q=({point_xyz_mm[0]:.1f},{point_xyz_mm[1]:.1f},{point_xyz_mm[2]:.1f}) -> 法兰目标=({target_xy[0]:.1f},{target_xy[1]:.1f})")
 
-            # 1. 安全移到上方并精准降到测试起始高度 start_z（关泵状态，用关节角等待确保真的降到位）
+            # 1. 先在安全夹层(<=202mm)越过工作区两层禁飞区且避开吊装相机，再垂直降到测试起始高度 start_z
             az = self._safe_approach_z(
                 mc, target_xy, ori,
-                candidates=(240.0, 230.0, 220.0, 210.0, 200.0, 190.0, 180.0, 160.0),
+                candidates=(202.0, 200.0, 195.0, 190.0, 180.0, 160.0),
             )
             if az is None:
                 return ArmActionResult(False, 32, au.read_coords(mc), time.perf_counter() - t0, "approach", f"{label} 上方无可达高度"), diag
 
-            if self._safe_move_to(mc, [target_xy[0], target_xy[1], az], ori, 15) is None:
+            moved_az_p = self._safe_high_transit(mc, target_xy, ori, az, holding_block=False, speed=15, log_cb=emit)
+            if moved_az_p is None:
                 return ArmActionResult(False, 32, au.read_coords(mc), time.perf_counter() - t0, "hover", f"{label} 上方 IK 无解"), diag
+            ori[2] = float(moved_az_p[5])
             steps.append(f"hover_z({az:.0f})")
 
             z0_move = min(float(start_z), az - 10.0) if az > start_z + 10.0 else az
@@ -855,16 +1732,19 @@ class RealArmController:
                 if self._safe_move_to(mc, [target_xy[0], target_xy[1], z0_move], ori, 15) is None:
                     return ArmActionResult(False, 32, au.read_coords(mc), time.perf_counter() - t0, "start_z", f"下降到起始高度 z={z0_move:.0f} IK 无解"), diag
 
-            # 2. XY 闭环对齐 + 腕姿复核
-            aligned = au.align_xy(mc, target_xy, ori, speed=8, tol=0.6, rounds=3)
+            # 2. 真·积分 XY 闭环对齐（拉掉气管弹性回弹）+ 腕姿复核
+            aligned, descend_cmd_xy = self._align_xy_integral(mc, target_xy, ori, speed=10, tol=0.5, rounds=5)
             if aligned is None:
                 return ArmActionResult(False, -3, au.read_coords(mc), time.perf_counter() - t0, "align_xy", "XY 闭环对准失败"), diag
-            drift = max(au.ang_diff(aligned[3 + i], ori[i]) for i in range(3))
+            ori[2] = float(aligned[5])
+            drift = max(au.ang_diff(aligned[3 + i], ori[i]) for i in range(2))
             if drift > max_drift:
-                if self._safe_move_to(mc, [target_xy[0], target_xy[1], aligned[2]], ori, 14, tol_deg=3.0) is not None:
-                    aligned = au.align_xy(mc, target_xy, ori, speed=8, tol=0.8, rounds=2) or au.read_coords(mc)
+                if self._safe_move_to(mc, [descend_cmd_xy[0], descend_cmd_xy[1], aligned[2]], ori, 14, tol_deg=3.0) is not None:
+                    aligned2, descend_cmd_xy = self._align_xy_integral(mc, target_xy, ori, speed=10, tol=0.6, rounds=3)
+                    aligned = aligned2 or au.read_coords(mc)
                     if aligned is not None:
-                        drift = max(au.ang_diff(aligned[3 + i], ori[i]) for i in range(3))
+                        ori[2] = float(aligned[5])
+                        drift = max(au.ang_diff(aligned[3 + i], ori[i]) for i in range(2))
 
             diag["aligned_pose"] = [round(v, 2) for v in aligned]
             diag["aligned_drift_deg"] = round(drift, 2)
@@ -879,12 +1759,56 @@ class RealArmController:
                     target_flange_xy=[round(target_xy[0], 1), round(target_xy[1], 1)],
                 ), diag
 
-            # 3. 关泵相对基线轻触下压（相对空中自重基线突增 +2.0mm 立即刹车，不把软吸嘴压扁！）
+            # 2.5 可选视觉闭环自动调平
+            probe_ori = list(ori)
+            if callable(visual_level_cb):
+                try:
+                    lvl = visual_level_cb(mc, [aligned[0], aligned[1], aligned[2]], probe_ori, emit)
+                except Exception as exc:
+                    emit(f"[视觉调平异常] {exc}（安全保留原姿态继续）")
+                    lvl = None
+                if isinstance(lvl, dict) and lvl.get("ok") and lvl.get("leveled_ori"):
+                    probe_ori = [float(v) for v in lvl["leveled_ori"]]
+                    diag["visual_level"] = {k: v for k, v in lvl.items() if k != "vis_path"}
+                    steps.append(f"visual_level({lvl.get('message', 'ok')})")
+                    comp_shift = [0.0, 0.0]
+                    if comp.tip_space:
+                        ntx, nty = comp.predict_flange_xy(q_aligned, current_ori=probe_ori, current_rz=probe_ori[2])
+                        comp_shift[0] += float(ntx) - target_xy[0]
+                        comp_shift[1] += float(nty) - target_xy[1]
+                        emit(f"[3D吸嘴尖端杠杆重算] L={comp.nozzle_length_mm:.0f}mm -> Δxy=({comp_shift[0]:+.1f}, {comp_shift[1]:+.1f}) mm")
+                    else:
+                        fn = lvl.get("final_normal")
+                        in_n = lvl.get("init_normal")
+                        if fn is not None:
+                            ref_n = comp.ref_normal if comp.mode != "tool_xy_fallback" else (in_n if in_n is not None else comp.ref_normal)
+                            d_tilt = comp.tilt_lever_shift_xy(fn, ref_n)
+                            comp_shift[0] += float(d_tilt[0])
+                            comp_shift[1] += float(d_tilt[1])
+                            emit(f"[3D倾角杠杆补偿] Δxy=({d_tilt[0]:+.1f}, {d_tilt[1]:+.1f}) mm")
+                    f_led = lvl.get("final_led_xyz")
+                    if f_led is not None:
+                        vtrim = comp.compute_visual_xy_trim(point_xyz_mm, f_led, max_trim_mm=12.0)
+                        if vtrim is not None:
+                            comp_shift[0] += float(vtrim[0])
+                            comp_shift[1] += float(vtrim[1])
+                            emit(f"[LED闭环XY微调] Δxy=({vtrim[0]:+.1f}, {vtrim[1]:+.1f}) mm")
+                    if abs(comp_shift[0]) > 0.3 or abs(comp_shift[1]) > 0.3:
+                        mag = (comp_shift[0] ** 2 + comp_shift[1] ** 2) ** 0.5
+                        if mag > 14.0:
+                            comp_shift[0] *= 14.0 / mag
+                            comp_shift[1] *= 14.0 / mag
+                        target_xy = [target_xy[0] + comp_shift[0], target_xy[1] + comp_shift[1]]
+                    re_aligned, descend_cmd_xy = self._align_xy_integral(mc, target_xy, probe_ori, speed=10, tol=0.5, rounds=4)
+                    if re_aligned is not None:
+                        aligned = re_aligned
+
+            # 3. 关泵相对基线轻触下压（保持带积分预紧的 descend_cmd_xy，防止下压途中被气管拉偏！）
             emit(f"[{label}测试] 开始【关泵轻触】慢速下压：z={aligned[2]:.1f} -> 下限 {floor_z:.1f}mm（相对基线阈值 +2.0mm）...")
             contact_pose, contact_status, z_trace, base_lag = self._descend_soft_touch(
                 mc,
-                (aligned[0], aligned[1]),
-                ori,
+                (descend_cmd_xy[0], descend_cmd_xy[1]),
+                probe_ori,
                 aligned[2],
                 floor_z,
                 step_mm=step_mm,
@@ -901,14 +1825,19 @@ class RealArmController:
             diag["contact_pose"] = [round(v, 2) for v in contact_pose] if contact_pose else None
             steps.append(f"soft_touch({contact_status})")
 
-            # 4. 只有确认贴住（非 floor_reached / read_fail）后才开泵吸住验证
-            touched = contact_status not in ("floor_reached", "read_fail")
+            # 4. 只有确认真实物理轻触（contact_*，严禁 blocked_* / no_ik_or_limit 误开泵）后才开泵吸住验证
+            touched = contact_status.startswith("contact_")
             if touched and contact_pose is not None:
                 try:
                     mc.clear_error_information()
                 except Exception:
                     pass
-                au.hold_current(mc, ori)
+                if len(contact_pose) >= 6:
+                    probe_ori[2] = float(contact_pose[5])
+                cur_hold_ang = au.read_angles(mc)
+                if cur_hold_ang is not None:
+                    mc.send_angles([float(v) for v in cur_hold_ang], 10, _async=True)
+                    time.sleep(0.25)
                 emit(
                     f"[{label}测试] 轻触贴合（{contact_status}）！法兰=({contact_pose[0]:.1f},{contact_pose[1]:.1f},{contact_pose[2]:.1f})，"
                     f"空中基线={base_lag:+.1f}mm，现在【开泵吸住 {suck_hold_s:.1f} 秒】请观察吸嘴是否竖直正对二维码..."
@@ -923,16 +1852,16 @@ class RealArmController:
                 time.sleep(0.4)
             else:
                 emit(
-                    f"[{label}测试] 已下到测试下限 z={floor_z:.1f}mm 仍未触发接触（status={contact_status}，"
+                    f"[{label}测试] 未触发真实贴合（status={contact_status}，"
                     f"实际z={contact_pose[2] if contact_pose else 'None'}），未开泵，准备安全抬起。"
                 )
 
-            # 5. 安全抬起并回到 binD 停放位
+            # 5. 先原地纯垂直抬起再回到 binD 停放位
             try:
                 mc.clear_error_information()
             except Exception:
                 pass
-            self._safe_move_to(mc, [aligned[0], aligned[1], az], ori, 14)
+            self._pure_vertical_lift(mc, target_z=min(az, 202.0), min_safe_z=195.0, speed=14, log_cb=emit)
             self._park_above_bin_d(mc)
             steps.append("park")
 
@@ -971,8 +1900,13 @@ class RealArmController:
         t0 = time.perf_counter()
         import arm_util as au
 
-        mc = self._open()
+        # 先发线程级急停信号，让正在下压/移动的线程在 0.3s 内自动停手并关闭串口，彻底杜绝 multiple access on port！
+        self._cancel_event.set()
+        acquired = self._serial_lock.acquire(timeout=4.0)
+        mc = None
         try:
+            self._cancel_event.clear()
+            mc = self._open()
             try:
                 au.set_pump(mc, False)
             except Exception:
@@ -980,12 +1914,15 @@ class RealArmController:
             self._park_above_bin_d(mc)
             return ArmActionResult(
                 True, 0, au.read_coords(mc), time.perf_counter() - t0,
-                "emergency_recover", "已关泵泄压并回到安全停放位",
+                "emergency_recover", "已安全中止动作、关泵泄压并回到停放位",
             )
         except Exception as exc:
-            return ArmActionResult(False, -99, None, time.perf_counter() - t0, "emergency_recover", str(exc))
+            return ArmActionResult(False, -99, None, time.perf_counter() - t0, "emergency_recover", _format_serial_hint(exc))
         finally:
-            try:
-                mc.close()
-            except Exception:
-                pass
+            if mc is not None:
+                try:
+                    mc.close()
+                except Exception:
+                    pass
+            if acquired:
+                self._serial_lock.release()

@@ -109,7 +109,21 @@ def _eval_pair(
     frame_size0: Tuple[int, int],
     frame_size1: Tuple[int, int],
     stereo_cfg: dict[str, Any],
+    *,
+    auto_stereo: Any = None,
 ) -> Tuple[Optional[Tuple[float, float, float]], Optional[float], Optional[float], bool, Tuple[float, float], Tuple[float, float], Optional[str]]:
+    if auto_stereo is not None:
+        p0 = scale_pixel_to_model(cand0["center_px"], frame_size0, auto_stereo)
+        p1 = scale_pixel_to_model(cand1["center_px"], frame_size1, auto_stereo)
+        try:
+            pt, gap, ang = auto_stereo.triangulate(p0, p1)
+        except Exception as exc:
+            return None, None, None, False, p0, p1, f"triangulate_error:{exc}"
+        xyz = (float(pt[0]), float(pt[1]), float(pt[2]))
+        dlt_bounds = {"x": [100.0, 260.0], "y": [-100.0, 100.0], "z": [-30.0, 135.0]}
+        in_ws = is_in_workspace(xyz, dlt_bounds)
+        return xyz, float(gap), float(ang), in_ws, p0, p1, None
+
     p0 = scale_pixel_to_model(cand0["center_px"], frame_size0, model0)
     p1 = scale_pixel_to_model(cand1["center_px"], frame_size1, model1)
     try:
@@ -134,6 +148,7 @@ def match_stereo_candidates(
     *,
     enforce_geometry: bool = True,
     cross_view_sim_map: Optional[dict[Tuple[int, int], float]] = None,
+    auto_stereo: Any = None,
 ) -> StereoMatchResult:
     """校验两路 CLIP 匹配结果并计算双目 3D 坐标。
 
@@ -196,7 +211,7 @@ def match_stereo_candidates(
         c0 = by_id0[res0["target_id"]]
         c1 = by_id1[res1["target_id"]]
         xyz, gap, ang, in_ws, p0, p1, err = _eval_pair(
-            c0, c1, model0, model1, frame_size0, frame_size1, stereo_cfg
+            c0, c1, model0, model1, frame_size0, frame_size1, stereo_cfg, auto_stereo=auto_stereo
         )
         cv_sim = _cv_sim(c0["id"], c1["id"])
         cv_ok = (cv_sim is None) or (cv_sim >= min_cv_sim)
@@ -263,7 +278,7 @@ def match_stereo_candidates(
                 if not _is_mutual_best_visual(c0["id"], c1["id"]):
                     continue
                 xyz, gap, ang, in_ws, p0, p1, err = _eval_pair(
-                    c0, c1, model0, model1, frame_size0, frame_size1, stereo_cfg
+                    c0, c1, model0, model1, frame_size0, frame_size1, stereo_cfg, auto_stereo=auto_stereo
                 )
                 if err is not None or not in_ws or gap > max_gap or ang < min_ang:
                     continue

@@ -33,7 +33,10 @@ from PIL import Image, ImageTk
 from .app import open_camera
 from .benchmark import _apply_degradation
 from .hdr import capture_hardware_hdr_frame, probe_exposure_support
+from .ik_solver import DEFAULT_IK_SOLVER
+from .led_tilt_probe import detect_camera_order_from_frames, fast_visual_level_arm
 from .pipeline import REPO_ROOT, GraspPipeline, PipelineResult, load_integration_config
+from .spatial_comp import DEFAULT_COMP_PATH, SpatialCompensationModel
 from .visualizer import render_dashboard
 
 # 配色方案（高对比度现代深蓝灰界面 + 白底深字输入/下拉框，macOS / Windows / 投影仪均清晰可读）
@@ -131,6 +134,8 @@ class GraspDemoGUI:
         initial_mode: str = "offline",
         initial_mock_arm: bool = True,
         config_path: Optional[str] = None,
+        cam0_override: Optional[int] = None,
+        cam1_override: Optional[int] = None,
     ):
         self.root = root
         self.root.title("媒体认知课程项目 · 双目语义抓取集成演示系统")
@@ -139,6 +144,8 @@ class GraspDemoGUI:
         self.root.configure(bg=BG_MAIN)
 
         self.cfg = load_integration_config(config_path)
+        self.cam0_override = cam0_override
+        self.cam1_override = cam1_override
         self.out_dir = REPO_ROOT / self.cfg.get("output_dir", "integration/outputs") / "gui"
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.runtime_log_path = self.out_dir / "gui_runtime.log"
@@ -150,6 +157,7 @@ class GraspDemoGUI:
         self.hdr_mode_var = tk.StringVar(value=self.cfg.get("hdr", {}).get("mode", "adaptive"))
         self.mock_arm_var = tk.BooleanVar(value=initial_mock_arm)
         self.hover_only_var = tk.BooleanVar(value=False)
+        self.visual_level_var = tk.BooleanVar(value=True)
         self.strict_geo_var = tk.BooleanVar(value=(initial_mode == "live"))
         self.bin_select_var = tk.StringVar(value="自动")
         self.query_var = tk.StringVar(value="把黄色的猫放到A桶")
@@ -160,6 +168,8 @@ class GraspDemoGUI:
         self.busy = False
         self.last_result: Optional[PipelineResult] = None
         self.last_dashboard_bgr: Optional[np.ndarray] = None
+        self.last_raw_pair: Optional[tuple[np.ndarray, np.ndarray]] = None
+        self.desktop_photo_dir = Path.home() / "Desktop" / "双目拍照"
         self._photo_ref: Optional[ImageTk.PhotoImage] = None
 
         # 现场相机对象
@@ -287,6 +297,7 @@ class GraspDemoGUI:
         self.live_bar = tk.Frame(row1, bg=BG_CARD)
         self.btn_connect = self._make_btn(self.live_bar, "连接双目相机", self._toggle_live_cameras, bg=ACCENT_BLUE, font_size=10, bold=True)
         self.btn_connect.pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(self.live_bar, "⇄ 交换左右眼", self._swap_live_cameras, bg=ACCENT_AMBER, fg="#1f1400", font_size=10, bold=True).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(self.live_bar, "恢复实时画面", self._resume_live_preview, bg="#334155", font_size=10, bold=True).pack(side=tk.LEFT, padx=(0, 6))
         self.btn_aruco_test = self._make_btn(
             self.live_bar, "测试:吸左上角二维码", self._on_test_aruco_clicked,
@@ -309,12 +320,15 @@ class GraspDemoGUI:
         hdr_cb.pack(side=tk.LEFT, padx=(4, 14))
 
         ttk.Checkbutton(row2, text="模拟机械臂(Mock)", variable=self.mock_arm_var,
-                        command=self._on_arm_mode_changed).pack(side=tk.LEFT, padx=6)
-        ttk.Checkbutton(row2, text="仅悬停不下压", variable=self.hover_only_var).pack(side=tk.LEFT, padx=6)
-        ttk.Checkbutton(row2, text="严格双目校验（射线+桌面高度+跨视角外观）", variable=self.strict_geo_var).pack(side=tk.LEFT, padx=6)
+                        command=self._on_arm_mode_changed).pack(side=tk.LEFT, padx=5)
+        ttk.Checkbutton(row2, text="仅悬停不下压", variable=self.hover_only_var).pack(side=tk.LEFT, padx=5)
+        ttk.Checkbutton(row2, text="悬停视觉调平(LED)", variable=self.visual_level_var).pack(side=tk.LEFT, padx=5)
+        ttk.Checkbutton(row2, text="严格双目校验", variable=self.strict_geo_var).pack(side=tk.LEFT, padx=5)
 
-        self._make_btn(row2, "停放避让(binD)", self._on_park_clicked, bg="#334155", font_size=10, bold=True).pack(side=tk.RIGHT, padx=(6, 0))
-        self._make_btn(row2, "打开直线校准工具", self._on_open_teleop, bg="#7c3aed", font_size=10, bold=True).pack(side=tk.RIGHT, padx=4)
+        self._make_btn(row2, "停放避让(binD)", self._on_park_clicked, bg="#334155", font_size=10, bold=True).pack(side=tk.RIGHT, padx=(4, 0))
+        self._make_btn(row2, "直线校准", self._on_open_teleop, bg="#475569", font_size=10, bold=True).pack(side=tk.RIGHT, padx=3)
+        self._make_btn(row2, "全空间标定", self._on_open_spatial_calib, bg="#7c3aed", font_size=10, bold=True).pack(side=tk.RIGHT, padx=3)
+        self._make_btn(row2, "一键免手拖标定(40s)", self._on_auto_dlt_calib, bg="#059669", font_size=10, bold=True).pack(side=tk.RIGHT, padx=3)
 
         # 2. 主体区：左侧画面 + 控制，右侧详情面板
         body = tk.Frame(self.root, bg=BG_MAIN)
@@ -394,8 +408,19 @@ class GraspDemoGUI:
             )
             b.pack(side=tk.LEFT, padx=3)
 
-        # 3. 右侧信息与日志面板
-        right_col = tk.Frame(body, bg=BG_MAIN, width=360)
+        self.btn_photo = self._make_btn(
+            chip_row,
+            "拍照存桌面",
+            self._on_take_photo_clicked,
+            bg="#0284c7",
+            fg="#ffffff",
+            font_size=10,
+            bold=True,
+        )
+        self.btn_photo.pack(side=tk.RIGHT, padx=(6, 0))
+
+        # 3. 右侧信息与日志面板（加宽至 430px 并加严格换行，彻底杜绝 macOS 文字左右裁切）
+        right_col = tk.Frame(body, bg=BG_MAIN, width=430)
         right_col.pack(side=tk.RIGHT, fill=tk.Y)
         right_col.pack_propagate(False)
 
@@ -409,20 +434,21 @@ class GraspDemoGUI:
         self.status_pill.pack(fill=tk.X, padx=10, pady=(0, 4))
         self.reason_label = tk.Label(st_card, text="支持中文或英文短语；离线模式下可直接切换光照模拟演示自适应 HDR。",
                                      bg=BG_CARD, fg=FG_MUTED, font=("Helvetica", 10),
-                                     wraplength=330, justify=tk.LEFT)
-        self.reason_label.pack(anchor=tk.W, padx=10, pady=(0, 8))
+                                     wraplength=400, justify=tk.LEFT, anchor=tk.W)
+        self.reason_label.pack(fill=tk.X, padx=10, pady=(0, 8))
 
         # 3D 坐标与鲁棒性参数卡片
         geo_card = tk.Frame(right_col, bg=BG_CARD, highlightbackground=BORDER_COLOR, highlightthickness=1)
         geo_card.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(geo_card, text="3D 双目定位与耗时监控", bg=BG_CARD, fg="#ffffff",
+        tk.Label(geo_card, text="3D 双目定位 · 多分支规划与耗时", bg=BG_CARD, fg="#ffffff",
                  font=("Helvetica", 12, "bold")).pack(anchor=tk.W, padx=10, pady=(8, 4))
         self.metrics_text = tk.Label(
             geo_card,
-            text="目标标签：-\n3D 坐标 Q：-\n射线误差 gap：-   夹角：-\n安全工作区：-   HDR：-\n耗时：-",
+            text="目标：-\n3D 坐标 Q：-\n法兰目标：-\n空间补偿：-\n运动规划(5-DOF+J6防扭管)：-\n射线误差 gap：-   夹角：-\n耗时：-",
             bg=BG_CARD,
             fg="#d4e4ff",
-            font=("Menlo", 10),
+            font=("Menlo", 9),
+            wraplength=405,
             justify=tk.LEFT,
             anchor=tk.W,
         )
@@ -435,11 +461,12 @@ class GraspDemoGUI:
                  font=("Helvetica", 12, "bold")).pack(anchor=tk.W, padx=10, pady=(8, 4))
         self.ranking_box = tk.Text(
             rank_card,
-            height=7,
+            height=4,
             bg="#181b23",
             fg="#dbeafe",
             relief=tk.FLAT,
-            font=("Menlo", 10),
+            font=("Menlo", 9),
+            wrap=tk.WORD,
             state=tk.DISABLED,
         )
         self.ranking_box.pack(fill=tk.X, padx=10, pady=(0, 8))
@@ -470,10 +497,17 @@ class GraspDemoGUI:
         try:
             while True:
                 fn, args, kwargs = self.ui_queue.get_nowait()
-                fn(*args, **kwargs)
+                try:
+                    fn(*args, **kwargs)
+                except Exception as exc:
+                    try:
+                        self._append_log(f"[界面更新异常] {exc}")
+                    except Exception:
+                        pass
         except queue.Empty:
             pass
-        self.root.after(40, self._poll_queue)
+        finally:
+            self.root.after(40, self._poll_queue)
 
     def _append_log(self, msg: str) -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -618,6 +652,7 @@ class GraspDemoGUI:
             return
         try:
             f0, f1, _, _ = self._get_offline_pair()
+            self.last_raw_pair = (f0.copy(), f1.copy())
             h0, w0 = f0.shape[:2]
             tw, th = 640, max(1, int(round(h0 * 640 / max(1, w0))))
             l_img = cv2.resize(f0, (tw, th), interpolation=cv2.INTER_AREA)
@@ -643,8 +678,16 @@ class GraspDemoGUI:
 
         def worker():
             cam_cfg = self.cfg.get("camera", {})
-            c0_idx = cam_cfg.get("cam0_index") if cam_cfg.get("cam0_index") is not None else self.pipeline.model0.camera_index
-            c1_idx = cam_cfg.get("cam1_index") if cam_cfg.get("cam1_index") is not None else self.pipeline.model1.camera_index
+            c0_idx = (
+                self.cam0_override
+                if self.cam0_override is not None
+                else (cam_cfg.get("cam0_index") if cam_cfg.get("cam0_index") is not None else self.pipeline.model0.camera_index)
+            )
+            c1_idx = (
+                self.cam1_override
+                if self.cam1_override is not None
+                else (cam_cfg.get("cam1_index") if cam_cfg.get("cam1_index") is not None else self.pipeline.model1.camera_index)
+            )
             w = int(cam_cfg.get("width", self.pipeline.model0.image_width))
             h = int(cam_cfg.get("height", self.pipeline.model0.image_height))
             backend = str(cam_cfg.get("backend", "auto"))
@@ -656,6 +699,34 @@ class GraspDemoGUI:
                     cap0.release()
                 self._post(self._on_cam_connect_done, False, f"打不开相机 cam0={c0_idx}, cam1={c1_idx}", None, None, None)
                 return
+
+            # 自动核对左右相机顺序（防止 macOS / Windows USB 编号颠倒导致 3D 坐标爆炸）
+            swap_note = ""
+            try:
+                f0 = f1 = None
+                for _ in range(5):
+                    ok0, t0 = cap0.read()
+                    ok1, t1 = cap1.read()
+                    if ok0 and ok1 and t0 is not None and t1 is not None:
+                        f0, f1 = t0, t1
+                if f0 is not None and f1 is not None:
+                    # 优先用免手拖 3D DLT 自身校验左右眼顺序（彻底解耦 1 号机旧 dual_cam0/1.json，换任意设备都不会乱翻！）
+                    from .auto_stereo import AutoStereoDLT, detect_camera_order_with_dlt
+
+                    auto_dlt_chk = AutoStereoDLT.load_default()
+                    det = (
+                        detect_camera_order_with_dlt(f0, f1, auto_dlt_chk)
+                        if auto_dlt_chk is not None
+                        else detect_camera_order_from_frames(f0, f1, self.pipeline.model0, self.pipeline.model1, color="green")
+                    )
+                    if det.get("ok") and det.get("swapped"):
+                        cap0, cap1 = cap1, cap0
+                        c0_idx, c1_idx = c1_idx, c0_idx
+                        swap_note = f" | 已自动修正左右眼顺序为 cam0={c0_idx}, cam1={c1_idx}（{det.get('reason')}）"
+                    elif det.get("ok"):
+                        swap_note = f" | 左右眼顺序已校验正确 (cam0={c0_idx}, cam1={c1_idx})"
+            except Exception:
+                pass
 
             hdr_cfg = self.cfg.get("hdr", {})
             hw_fn = None
@@ -678,7 +749,7 @@ class GraspDemoGUI:
                 else:
                     probe_msg = f"相机锁定自动曝光（幅度 {p0['luma_span']}/{p1['luma_span']}），自动启用软件多帧 HDR"
 
-            self._post(self._on_cam_connect_done, True, probe_msg, cap0, cap1, hw_fn)
+            self._post(self._on_cam_connect_done, True, probe_msg + swap_note, cap0, cap1, hw_fn)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -709,6 +780,93 @@ class GraspDemoGUI:
             self.hardware_hdr_fn = None
         self.btn_connect.configure(text="连接双目相机", bg=ACCENT_BLUE)
 
+    def _swap_live_cameras(self) -> None:
+        if not self.live_connected:
+            self._append_log("[提示] 请先连接双目相机后再交换左右眼。")
+            return
+        with self.cam_lock:
+            self.cap0, self.cap1 = self.cap1, self.cap0
+        self._append_log("[已手动交换] CAM0 与 CAM1 画面已对调。")
+
+    def _make_visual_level_cb(self):
+        """构造嵌入抓取悬停阶段的快速 25 点 LED 视觉闭环调平回调（仅在 live+连相机+勾选开关时启用）。"""
+        if not bool(self.visual_level_var.get()):
+            return None
+        if self.mode_var.get() != "live" or not self.live_connected or self.pipeline is None:
+            return None
+        if self.pipeline.mock_arm:
+            return None
+
+        model0 = self.pipeline.model0
+        model1 = self.pipeline.model1
+        led_out = REPO_ROOT / "integration" / "outputs" / "led_tilt"
+
+        def _grab_pair():
+            with self.cam_lock:
+                if self.cap0 is None or self.cap1 is None:
+                    return None
+                ok0, f0 = self.cap0.read()
+                ok1, f1 = self.cap1.read()
+                if ok0 and ok1 and f0 is not None and f1 is not None:
+                    return f0, f1
+                return None
+
+        def _set_cams_res(width: int, height: int, mjpg: bool = False) -> None:
+            with self.cam_lock:
+                for cap in (self.cap0, self.cap1):
+                    if cap is None:
+                        continue
+                    if mjpg:
+                        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
+                for _ in range(5):
+                    if self.cap0 is not None:
+                        self.cap0.read()
+                    if self.cap1 is not None:
+                        self.cap1.read()
+
+        def _cb(mc, base_xyz, base_ori, emit_fn):
+            orig_w = int(self.cfg.get("camera", {}).get("width", model0.image_width))
+            orig_h = int(self.cfg.get("camera", {}).get("height", model0.image_height))
+            switched_hd = False
+            try:
+                if orig_w < 1280:
+                    emit_fn("[视觉调平] 临时切换 1280x720 16:9 宽视野（消除边缘裁切）...")
+                    _set_cams_res(1280, 720, mjpg=True)
+                    switched_hd = True
+                res = fast_visual_level_arm(
+                    mc,
+                    _grab_pair,
+                    model0,
+                    model1,
+                    base_xyz,
+                    base_ori,
+                    color="green",
+                    led_rgb=(0, 140, 0),
+                    target_deg=1.0,
+                    n_frames=8,
+                    flush_frames=12,
+                    max_iters=5,
+                    damping=0.7,
+                    max_step_deg=5.0,
+                    max_total_shift_deg=6.0,
+                    out_dir=led_out,
+                    allow_edge_rescue=False,
+                    log_cb=emit_fn,
+                )
+            finally:
+                if switched_hd:
+                    _set_cams_res(orig_w, orig_h, mjpg=False)
+            vis_p = res.get("vis_path")
+            if vis_p:
+                img = cv2.imread(str(vis_p))
+                if img is not None:
+                    self._post(self._display_bgr, img)
+            return res
+
+        return _cb
+
     def _resume_live_preview(self) -> None:
         self.live_preview_paused = False
         self._append_log("已恢复双目实时画面预览。")
@@ -724,6 +882,7 @@ class GraspDemoGUI:
                         if ok0 and ok1 and t0 is not None and t1 is not None:
                             f0, f1 = t0, t1
                 if f0 is not None and f1 is not None:
+                    self.last_raw_pair = (f0.copy(), f1.copy())
                     tw, th = 640, max(1, int(round(f0.shape[0] * 640 / max(1, f0.shape[1]))))
                     l_img = cv2.resize(f0, (tw, th))
                     r_img = cv2.resize(f1, (tw, th))
@@ -799,6 +958,7 @@ class GraspDemoGUI:
                         hardware_hdr_fn=self.hardware_hdr_fn,
                     )
 
+                self.last_raw_pair = (disp0.copy(), disp1.copy())
                 dash = render_dashboard(disp0, disp1, res, self.pipeline.profiles, self.pipeline.views)
                 self._post(self._on_detect_done, res, dash, None)
             except Exception as exc:
@@ -854,10 +1014,23 @@ class GraspDemoGUI:
 
         point = st.point_xyz_mm
         target_bin = self.last_result.target_bin
+        anchor_a1 = self.last_result.aruco1_q_mm
+        anchor_amap = getattr(self.last_result, "aruco_anchor_map", None)
+        level_cb = self._make_visual_level_cb()
+        if level_cb is not None:
+            self.live_preview_paused = True
 
         def worker():
             try:
-                arm_res = self.pipeline.arm.pick_and_place(point, bin_name=target_bin, hover_only=hover_only)
+                arm_res = self.pipeline.arm.pick_and_place(
+                    point,
+                    bin_name=target_bin,
+                    hover_only=hover_only,
+                    visual_level_cb=level_cb,
+                    anchor_aruco1_q=anchor_a1,
+                    anchor_aruco_map=anchor_amap,
+                    log_cb=lambda line: self._post(self._append_log, line),
+                )
                 self._post(self._on_exec_done, arm_res, None)
             except Exception as exc:
                 self._post(self._on_exec_done, None, str(exc))
@@ -931,7 +1104,14 @@ class GraspDemoGUI:
 
             p0 = a0[1]["center"]
             p1 = a1[1]["center"]
-            q, gap, ang = triangulate(self.pipeline.model0, p0, self.pipeline.model1, p1)
+            from .auto_stereo import AutoStereoDLT
+
+            auto_dlt = AutoStereoDLT.load_default()
+            if auto_dlt is not None:
+                fh0, fw0 = f0.shape[:2]
+                q, gap, ang = auto_dlt.triangulate(p0, p1, frame_size=(fw0, fh0))
+            else:
+                q, gap, ang = triangulate(self.pipeline.model0, p0, self.pipeline.model1, p1)
             q_list = [float(v) for v in q]
         except Exception as exc:
             self._append_log(f"[ArUco检测失败] {exc}")
@@ -947,15 +1127,21 @@ class GraspDemoGUI:
             cv2.putText(img, f"{tag} ({cx},{cy})", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2, cv2.LINE_AA)
         self._display_bgr(cv2.hconcat([v0, v1]))
 
-        from .arm_wrapper import load_tool_offset
-
-        dx, dy, _ = load_tool_offset(self.pipeline.tool_path)
-        flange_xy = [q_list[0] - dx, q_list[1] - dy]
+        if auto_dlt is not None:
+            fx_a1, fy_a1 = auto_dlt.predict_flange_xy(q_list, current_ori=auto_dlt.table_level_ori, anchor_aruco1_q=q_list)
+        else:
+            comp_now = SpatialCompensationModel.load_default(DEFAULT_COMP_PATH, self.pipeline.tool_path)
+            fx_a1, fy_a1 = comp_now.predict_flange_xy(
+                q_list,
+                current_ori=comp_now.ref_ori if comp_now.tip_space else None,
+                anchor_aruco1_q=q_list,
+            )
+        flange_xy = [fx_a1, fy_a1]
         mode_tag = "模拟机械臂(Mock)" if self.pipeline.mock_arm else "真机机械臂"
         self._append_log(
             f"[ArUco#1定位] p0=({p0[0]:.1f},{p0[1]:.1f}) p1=({p1[0]:.1f},{p1[1]:.1f}) "
             f"-> Q=({q_list[0]:.1f},{q_list[1]:.1f},{q_list[2]:.1f}), gap={gap:.2f}mm, "
-            f"法兰目标=({flange_xy[0]:.1f},{flange_xy[1]:.1f})"
+            f"防漂移后法兰目标=({flange_xy[0]:.1f},{flange_xy[1]:.1f})"
         )
 
         if not self.pipeline.mock_arm:
@@ -974,6 +1160,7 @@ class GraspDemoGUI:
                 return
 
         self._set_busy(True, "正在执行 ArUco#1 Z轴贴合诊断测试...")
+        level_cb = self._make_visual_level_cb()
 
         def worker():
             try:
@@ -986,6 +1173,8 @@ class GraspDemoGUI:
                     speed=10,
                     settle_s=0.35,
                     suck_hold_s=2.0,
+                    visual_level_cb=level_cb,
+                    anchor_aruco1_q=q_list,
                     log_cb=lambda line: self._post(self._append_log, line),
                 )
                 diag["aruco_px"] = {"cam0": [round(float(p0[0]), 2), round(float(p0[1]), 2)],
@@ -1027,7 +1216,10 @@ class GraspDemoGUI:
                 r = self.pipeline.arm.move_to_away()
                 self._post(self._append_log, f"[停放] {r.message}")
                 self._post(self._set_busy, False)
-                self._post(self.status_pill.configure, text="已停放到 binD 上方（不挡相机）", bg="#123524", fg=ACCENT_GREEN)
+                if r.success:
+                    self._post(self.status_pill.configure, text="已停放到 binD 上方（不挡相机）", bg="#123524", fg=ACCENT_GREEN)
+                else:
+                    self._post(self.status_pill.configure, text="停放失败（请看日志/关闭其他串口窗口）", bg="#451218", fg=ACCENT_RED)
             except Exception as exc:
                 self._post(self._append_log, f"[停放异常] {exc}")
                 self._post(self._set_busy, False)
@@ -1040,6 +1232,192 @@ class GraspDemoGUI:
             subprocess.Popen([sys.executable, "-m", "integration.teleop_xyz"], cwd=str(REPO_ROOT))
         except Exception as exc:
             self._append_log(f"[启动校准工具失败] {exc}")
+
+    def _on_open_spatial_calib(self) -> None:
+        if self.live_connected:
+            self._disconnect_cameras()
+            self._append_log("已临时释放相机供【全空间4点补偿标定工具】使用；标定完点回“连接双目相机”即可自动生效。")
+        cmd = [sys.executable, "-m", "integration.spatial_comp"]
+        if self.cam0_override is not None:
+            cmd.extend(["--cam0", str(self.cam0_override)])
+        if self.cam1_override is not None:
+            cmd.extend(["--cam1", str(self.cam1_override)])
+        self._append_log("正在启动独立窗口【全空间落点补偿标定工具（4点仿射 + 3D倾角 + LED闭环XY）】...")
+        try:
+            subprocess.Popen(cmd, cwd=str(REPO_ROOT))
+        except Exception as exc:
+            self._append_log(f"[启动全空间标定工具失败] {exc}")
+
+    def _on_auto_dlt_calib(self) -> None:
+        """100% 免手拖全自动 3D 双目标定（~40秒）：无论相机/底座被碰成什么样，全自动扫 15 个 LED 3D 点直接重建真 3x4 针孔矩阵！"""
+        if self.busy or self.pipeline is None:
+            return
+        if self.mode_var.get() != "live" or not self.live_connected:
+            messagebox.showwarning("请先连相机", "请先切到 live 模式并点击顶部“连接双目相机”！")
+            return
+        if self.pipeline.mock_arm:
+            messagebox.showwarning("请关闭模拟机械臂", "请先取消勾选“模拟机械臂(Mock)”再连真机执行免手拖标定！")
+            return
+        if not messagebox.askyesno(
+            "一键免手拖全自动 3D 双目标定（约 40 秒）",
+            "【请先清空黄色木板上的所有物块】即可开始，全程完全不用手碰机械臂！\n\n"
+            "机械臂将自动完成：\n"
+            "  1. 先避让到 binD，记录空黄板上的 ArUco#1/#2 双码刚体锚点；\n"
+            "  2. 亮起 5x5 绿灯，在 3 层高度 (z=156/124/92mm) × 5 点自动扫描 15 个 3D 位姿\n"
+            "     （头顶最高 278mm 绝对不撞相机，且自动做亮/灭灯差分屏蔽一切环境光干扰）；\n"
+            "  3. 直接求解两路相机的真 3x4 针孔投影矩阵 (P0, P1) + 自动测出物理桌面倾角抵消底座松动；\n"
+            "  4. 立即自动接管 1 层 / 2 层精准抓取，无需重启界面！\n\n是否开始？",
+        ):
+            return
+
+        self._set_busy(True, "正在执行免手拖全自动 3D 双目标定（约 40 秒，请勿触碰机械臂）...")
+        self.live_preview_paused = True
+
+        def worker():
+            from .auto_stereo import run_hands_free_auto_calibration
+
+            def _grab():
+                with self.cam_lock:
+                    if self.cap0 is None or self.cap1 is None:
+                        return None
+                    ok0, f0 = self.cap0.read()
+                    ok1, f1 = self.cap1.read()
+                    return (f0, f1) if (ok0 and ok1 and f0 is not None and f1 is not None) else None
+
+            try:
+                model = run_hands_free_auto_calibration(
+                    self.pipeline.arm,
+                    _grab,
+                    cam0_index=self.cam0_override if self.cam0_override is not None else 0,
+                    cam1_index=self.cam1_override if self.cam1_override is not None else 1,
+                    log_cb=lambda m: self._post(self._append_log, m),
+                    progress_cb=lambda img, txt: (
+                        self._post(self._display_bgr, img),
+                        self._post(self.status_pill.configure, text=txt, bg="#1e3a5f", fg="#93c5fd"),
+                    ),
+                )
+                self._post(
+                    self.status_pill.configure,
+                    text=f"免手拖标定完成！{model.describe()}",
+                    bg="#123524",
+                    fg=ACCENT_GREEN,
+                )
+                self._post(
+                    messagebox.showinfo,
+                    "免手拖 3D 双目标定已生效",
+                    f"{model.describe()}\n\n"
+                    f"重投影误差：CAM0={model.reproj_rmse_0_px:.2f}px, CAM1={model.reproj_rmse_1_px:.2f}px\n"
+                    f"留一交叉验证 XY 精度：{model.loo_xy_rmse_mm if model.loo_xy_rmse_mm is not None else '-'} mm\n"
+                    f"ArUco#1 实测边长：{model.aruco1_side_mm if model.aruco1_side_mm is not None else '-'} mm（理论 22.0mm）\n"
+                    f"桌面高度 Z = {model.table_z_mm:.1f} mm，自动垂直姿态 = {model.table_level_ori[:2]}\n\n"
+                    "已立即全局生效！可先点【测试:吸左上角二维码】验证落点，再直接放块抓 1 层/2 层！",
+                )
+            except Exception as exc:
+                self._post(self._append_log, f"[免手拖标定失败] {exc}")
+                self._post(self.status_pill.configure, text="免手拖标定失败", bg="#451218", fg=ACCENT_RED)
+                self._post(messagebox.showerror, "免手拖标定失败", str(exc))
+            finally:
+                self.live_preview_paused = False
+                self._post(self._set_busy, False)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_calib_high_z_ref(self) -> None:
+        """10 秒一键标定 z=166mm 高空视觉调平零点，让单块与两层叠块均可先在 166mm 摆正再下压。"""
+        if self.busy or self.pipeline is None:
+            return
+        if self.mode_var.get() != "live" or not self.live_connected:
+            messagebox.showwarning("请先连相机", "请先切到 live 模式并点击顶部“连接双目相机”！")
+            return
+        if self.pipeline.mock_arm:
+            messagebox.showwarning("请关闭模拟机械臂", "请先取消勾选“模拟机械臂(Mock)”再连真机标定高空零点！")
+            return
+        if not messagebox.askyesno(
+            "10 秒一键标定 z=166mm 调平零点",
+            "请确认黄板中央上方无叠块遮挡！\n\n"
+            "机械臂将自动执行：\n"
+            "  1. 移到中央 z=143mm（标定甜区）把吸嘴视觉调平到 <=1.0°；\n"
+            "  2. 锁死笔直姿态垂直抬升到 z=166mm 记下高空零点基准；\n"
+            "  3. 自动回停放位，从此单块/叠块全部先在 166mm 摆正再下压！\n\n是否开始？",
+        ):
+            return
+
+        self._set_busy(True, "正在标定 z=166mm 高空调平零点（约 10 秒）...")
+        self.live_preview_paused = True
+
+        def worker():
+            from .led_tilt_probe import calibrate_high_z_tilt_ref
+
+            orig_w = int(self.cfg.get("camera", {}).get("width", self.pipeline.model0.image_width))
+            orig_h = int(self.cfg.get("camera", {}).get("height", self.pipeline.model0.image_height))
+            led_out = REPO_ROOT / "integration" / "outputs" / "led_tilt"
+
+            def _set_res(w: int, h: int, mjpg: bool):
+                with self.cam_lock:
+                    for cap in (self.cap0, self.cap1):
+                        if cap is None:
+                            continue
+                        if mjpg:
+                            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(w))
+                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(h))
+                    for _ in range(5):
+                        if self.cap0 is not None:
+                            self.cap0.read()
+                        if self.cap1 is not None:
+                            self.cap1.read()
+
+            def _grab():
+                with self.cam_lock:
+                    if self.cap0 is None or self.cap1 is None:
+                        return None
+                    ok0, f0 = self.cap0.read()
+                    ok1, f1 = self.cap1.read()
+                    return (f0, f1) if (ok0 and ok1 and f0 is not None and f1 is not None) else None
+
+            mc = None
+            try:
+                _set_res(1280, 720, mjpg=True)
+                comp = SpatialCompensationModel.load_default(
+                    DEFAULT_COMP_PATH, self.pipeline.tool_path if self.pipeline else "control/data/tool_xy.json"
+                )
+                mc = self.pipeline.arm._open()
+                res = calibrate_high_z_tilt_ref(
+                    mc, _grab, self.pipeline.model0, self.pipeline.model1,
+                    ref_ori=comp.ref_ori if comp.mode != "tool_xy_fallback" else None,
+                    out_dir=led_out,
+                    move_fn=lambda m, xyz, ori, spd: self.pipeline.arm._safe_move_to(m, xyz, ori, spd),
+                    log_cb=lambda m: self._post(self._append_log, m),
+                )
+                try:
+                    self.pipeline.arm._park_above_bin_d(mc)
+                except Exception:
+                    pass
+                vis_p = res.get("vis_path")
+                if vis_p:
+                    img = cv2.imread(str(vis_p))
+                    if img is not None:
+                        self._post(self._display_bgr, img)
+                self._post(
+                    self.status_pill.configure,
+                    text=f"z=166 零点已生效 (扣假倾角 {res['apparent_bias_total_deg']}°)",
+                    bg="#123524",
+                    fg=ACCENT_GREEN,
+                )
+            except Exception as exc:
+                self._post(self._append_log, f"[标定z=166零点失败] {exc}")
+                self._post(self.status_pill.configure, text="标定z=166零点失败", bg="#451218", fg=ACCENT_RED)
+            finally:
+                if mc is not None:
+                    try:
+                        mc.close()
+                    except Exception:
+                        pass
+                _set_res(orig_w, orig_h, mjpg=False)
+                self.live_preview_paused = False
+                self._post(self._set_busy, False)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_emergency_stop(self) -> None:
         self._append_log("[急停] 触发安全急停，尝试关泵泄压并回安全位...")
@@ -1057,15 +1435,90 @@ class GraspDemoGUI:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    @staticmethod
+    def _write_jpg(path: Path, img_bgr: np.ndarray, quality: int = 95) -> None:
+        """Unicode 路径安全的 JPG 写入（避免中文目录名导致 cv2.imwrite 失败）。"""
+        ok, buf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+        if not ok:
+            raise RuntimeError(f"JPG 编码失败：{path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(buf.tobytes())
+
+    def _on_take_photo_clicked(self) -> None:
+        """一键双目拍照：优先抓取现场无水印原图（CAM0 + CAM1 + 左右拼接），直接存到桌面/双目拍照。"""
+        f0 = f1 = None
+        src_tag = "实时双目"
+        if self.mode_var.get() == "live" and self.live_connected:
+            with self.cam_lock:
+                if self.cap0 is not None and self.cap1 is not None:
+                    for _ in range(3):
+                        ok0, t0 = self.cap0.read()
+                        ok1, t1 = self.cap1.read()
+                        if ok0 and ok1 and t0 is not None and t1 is not None:
+                            f0, f1 = t0.copy(), t1.copy()
+                            break
+        if f0 is None or f1 is None:
+            if self.last_raw_pair is not None:
+                f0, f1 = self.last_raw_pair[0].copy(), self.last_raw_pair[1].copy()
+                src_tag = "当前双目画面"
+            elif self.last_dashboard_bgr is not None:
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                p = self.desktop_photo_dir / f"photo_{stamp}.jpg"
+                try:
+                    self._write_jpg(p, self.last_dashboard_bgr)
+                    self._append_log(f"[拍照完成] 已存桌面：{p}")
+                    self.status_pill.configure(text=f"已拍照存桌面 ({p.name})", bg="#0c4a6e", fg="#7dd3fc")
+                except Exception as exc:
+                    self._append_log(f"[拍照失败] {exc}")
+                    messagebox.showerror("拍照失败", str(exc))
+                return
+            else:
+                messagebox.showwarning("无法拍照", "当前还没有相机画面；live 模式请先点顶部“连接双目相机”。")
+                return
+
+        try:
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            # 防止 1 秒内连拍重名
+            base = f"photo_{stamp}"
+            p0 = self.desktop_photo_dir / f"{base}_cam0.jpg"
+            seq = 1
+            while p0.exists():
+                base = f"photo_{stamp}_{seq:02d}"
+                p0 = self.desktop_photo_dir / f"{base}_cam0.jpg"
+                seq += 1
+            p1 = self.desktop_photo_dir / f"{base}_cam1.jpg"
+            p_stereo = self.desktop_photo_dir / f"{base}_stereo.jpg"
+
+            if f0.shape[0] != f1.shape[0]:
+                h_tgt = min(f0.shape[0], f1.shape[0])
+                w0 = max(1, int(round(f0.shape[1] * h_tgt / max(1, f0.shape[0]))))
+                w1 = max(1, int(round(f1.shape[1] * h_tgt / max(1, f1.shape[0]))))
+                stereo = cv2.hconcat([cv2.resize(f0, (w0, h_tgt)), cv2.resize(f1, (w1, h_tgt))])
+            else:
+                stereo = cv2.hconcat([f0, f1])
+
+            self._write_jpg(p0, f0)
+            self._write_jpg(p1, f1)
+            self._write_jpg(p_stereo, stereo)
+            self._append_log(
+                f"[拍照完成·{src_tag}] 已存到桌面/双目拍照：{p_stereo.name} + {p0.name} + {p1.name}"
+            )
+            self.status_pill.configure(text=f"已拍照存桌面：{base}_stereo.jpg", bg="#0c4a6e", fg="#7dd3fc")
+        except Exception as exc:
+            self._append_log(f"[拍照失败] {exc}")
+            messagebox.showerror("拍照失败", str(exc))
+
     def _on_save_clicked(self) -> None:
         if self.last_dashboard_bgr is None:
             messagebox.showinfo("提示", "当前还没有可保存的画面。")
             return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         path = self.out_dir / f"gui_capture_{stamp}.jpg"
-        cv2.imwrite(str(path), self.last_dashboard_bgr)
-        self._append_log(f"已保存高清演示截图：{path}")
-        messagebox.showinfo("保存成功", f"演示截图已保存到：\n{path}")
+        desk_path = self.desktop_photo_dir / f"dashboard_{stamp}.jpg"
+        self._write_jpg(path, self.last_dashboard_bgr)
+        self._write_jpg(desk_path, self.last_dashboard_bgr)
+        self._append_log(f"已保存带标注截图到桌面：{desk_path}")
+        messagebox.showinfo("保存成功", f"带标注演示截图已保存到桌面：\n{desk_path}")
 
     # ------------------------------------------------------------------ 右侧详情更新
     def _update_inspector(self, res: PipelineResult) -> None:
@@ -1104,18 +1557,52 @@ class GraspDemoGUI:
         ang_str = f"{st.angle_deg:.1f}°" if st.angle_deg is not None else "-"
         ws_str = "是" if st.in_workspace else ("否" if st.in_workspace is False else "-")
         cv_str = f"{st.cross_view_sim:.3f}" if st.cross_view_sim is not None else "-"
-        hdr_str = res.hdr_mode if res.hdr_used else "未触发(原图)"
+        hdr_str = res.hdr_mode if res.hdr_used else "原图"
+        from .auto_stereo import AutoStereoDLT
+
+        auto_dlt = AutoStereoDLT.load_default() if (self.mode_var.get() == "live") else None
+        if auto_dlt is not None:
+            comp_desc = auto_dlt.describe()
+            if st.point_xyz_mm is not None:
+                bz_h = auto_dlt.estimate_layer_info(st.point_xyz_mm)
+                q_str += f"  | 真实高≈{bz_h['h_real_mm']:.0f}mm({bz_h['layers']}层)"
+        else:
+            comp_model = SpatialCompensationModel.load_default(
+                DEFAULT_COMP_PATH, self.pipeline.tool_path if self.pipeline else "control/data/tool_xy.json"
+            )
+            comp_desc = comp_model.describe()
+            if st.point_xyz_mm is not None:
+                bz_h = comp_model.predict_board_height_mm(st.point_xyz_mm, anchor_aruco1_q=getattr(res, "aruco1_q_mm", None))
+                if bz_h is not None:
+                    q_str += f"  | 真实高≈{bz_h['h_real_mm']:.0f}mm({bz_h['layers']}层)"
+
+        # 识别完成即预演多分支 5-DOF 轨迹（<25ms，不移动机械臂），提前告知将走正向还是反手分支！
+        ik_str = "-"
+        if res.target_flange_xy is not None and st.ok:
+            try:
+                plan = DEFAULT_IK_SOLVER.plan_vertical_pick_trajectory(
+                    res.target_flange_xy, z_high=202.0, z_hover=166.0, z_target=107.0, z_floor=100.0, step_mm=5.0
+                )
+                if plan is not None:
+                    b_cn = "正向" if plan["branch"] == "forward" else "反手高余量"
+                    tilt_s = f"+微倾{plan['tilt_deg']:.0f}°避限位" if float(plan.get("tilt_deg", 0.0)) > 0.1 else ""
+                    ik_str = f"{b_cn}{tilt_s} (余量{plan['min_margin_deg']:.1f}°, 悬停{plan['hover_z']:.0f}) + J6防扭管"
+                else:
+                    ik_str = "⚠ 超出物理可达包络"
+            except Exception:
+                ik_str = "待实机规划"
+
         t = res.timings
         self.metrics_text.configure(
             text=(
-                f"目标：{label}  ->  投放箱：{bin_str}\n"
+                f"目标：{label}  ->  箱子：{bin_str}\n"
                 f"3D 坐标 Q：{q_str}\n"
-                f"法兰目标 (Q-tool)：{flange_str}\n"
-                f"射线误差 gap：{gap_str}   夹角：{ang_str}\n"
-                f"安全工作区：{ws_str}   跨视角相似：{cv_str}\n"
-                f"HDR 状态：{hdr_str}\n"
-                f"耗时(ms)：HDR {t.hdr_ms:.0f} | 检测 {t.detect_ms:.0f} | CLIP {t.match_ms:.0f}\n"
-                f"          三角化 {t.stereo_ms:.1f} | 机械臂 {t.arm_ms:.0f} | 总计 {t.total_ms:.0f}"
+                f"法兰目标：{flange_str}\n"
+                f"空间补偿：{comp_desc}\n"
+                f"运动规划：{ik_str}\n"
+                f"射线 gap：{gap_str} | 夹角：{ang_str} | 相似：{cv_str}\n"
+                f"工作区：{ws_str} | HDR：{hdr_str}\n"
+                f"耗时(ms)：检{t.detect_ms:.0f} CLIP{t.match_ms:.0f} 三角{t.stereo_ms:.0f} 臂{t.arm_ms:.0f} 总{t.total_ms:.0f}"
             )
         )
 
@@ -1148,6 +1635,8 @@ def main() -> int:
     parser.add_argument("--mode", choices=["offline", "live"], default="offline", help="初始模式，默认 offline")
     parser.add_argument("--config", default=None, help="自定义配置文件路径")
     parser.add_argument("--real-arm", action="store_true", help="默认取消勾选 Mock 模拟机械臂")
+    parser.add_argument("--cam0", type=int, default=None, help="手动指定 cam0 相机编号（留空则自动识别左右眼）")
+    parser.add_argument("--cam1", type=int, default=None, help="手动指定 cam1 相机编号（留空则自动识别左右眼）")
     args = parser.parse_args()
 
     root = tk.Tk()
@@ -1156,6 +1645,8 @@ def main() -> int:
         initial_mode=args.mode,
         initial_mock_arm=not args.real_arm,
         config_path=args.config,
+        cam0_override=args.cam0,
+        cam1_override=args.cam1,
     )
     root.mainloop()
     return 0

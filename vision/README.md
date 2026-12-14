@@ -61,3 +61,12 @@ A/B 两路各自编号，`A.id=0` 和 `B.id=0` 可能是不同物块。双目定
 先把工作区局部缩放到每块边长约 28 像素，在不同朝向和边长上逐一统计顶、底、左、右四条边的梯度支持。四条边中最弱的一条占总分的一半，避免只凭两条相交线就报出一个物块。对顶面中央的小图计算相邻像素的平均灰度差，用 `min_texture` 去掉内部平滑的阴影框。如果贴图本身很淡，可降低此值。对相近中心的重复方框保留得分最高的一个，再从原始分辨率画面按四角采样方形顶面。
 
 `check_samples.py` 使用 `sample_boxes.json` 中对前三组 A/B 照片的手工近似顶面外接框。按 IoU ≥ 0.5 一对一匹配，输出每图 TP、FP、FN、总召回、精确率和检测耗时中位数。这六张图可作为本机位的回归检查。第 4–6 组包含堆叠和遮挡，可用同一个静态入口观察失败案例。实机验收应再用新拍画面标注、统计。
+
+## 640×480 双目现场复测
+
+现场主程序与集成界面读取 main/profiles.json。单独运行 vision.demo 时用 --view cam0 或 --view cam1 选择对应视角。工作区按 12 月 14 日照片设置（已与 control/data/dual_cam0.json / dual_cam1.json 标定序对齐），现场请核对相机顺序和青色工作区。组内 CLIP 已自动处理四方向。
+
+```bash
+python -m vision.demo --image pictures/双目拍照/photo_20261214_162359_cam1.jpg --view cam0
+python -m vision.demo --image pictures/双目拍照/photo_20261214_162359_cam0.jpg --view cam1
+```
