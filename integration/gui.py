@@ -157,7 +157,7 @@ class GraspDemoGUI:
         self.hdr_mode_var = tk.StringVar(value=self.cfg.get("hdr", {}).get("mode", "adaptive"))
         self.mock_arm_var = tk.BooleanVar(value=initial_mock_arm)
         self.hover_only_var = tk.BooleanVar(value=False)
-        self.visual_level_var = tk.BooleanVar(value=True)
+        self.visual_level_var = tk.BooleanVar(value=False)
         self.strict_geo_var = tk.BooleanVar(value=(initial_mode == "live"))
         self.bin_select_var = tk.StringVar(value="自动")
         self.query_var = tk.StringVar(value="把黄色的猫放到A桶")
@@ -322,7 +322,7 @@ class GraspDemoGUI:
         ttk.Checkbutton(row2, text="模拟机械臂(Mock)", variable=self.mock_arm_var,
                         command=self._on_arm_mode_changed).pack(side=tk.LEFT, padx=5)
         ttk.Checkbutton(row2, text="仅悬停不下压", variable=self.hover_only_var).pack(side=tk.LEFT, padx=5)
-        ttk.Checkbutton(row2, text="悬停视觉调平(LED)", variable=self.visual_level_var).pack(side=tk.LEFT, padx=5)
+        ttk.Checkbutton(row2, text="抓前二次调平(慢)", variable=self.visual_level_var).pack(side=tk.LEFT, padx=5)
         ttk.Checkbutton(row2, text="严格双目校验", variable=self.strict_geo_var).pack(side=tk.LEFT, padx=5)
 
         self._make_btn(row2, "停放避让(binD)", self._on_park_clicked, bg="#334155", font_size=10, bold=True).pack(side=tk.RIGHT, padx=(4, 0))
@@ -1263,9 +1263,9 @@ class GraspDemoGUI:
             "【请先清空黄色木板上的所有物块】即可开始，全程完全不用手碰机械臂！\n\n"
             "机械臂将自动完成：\n"
             "  1. 先避让到 binD，记录空黄板上的 ArUco#1/#2 双码刚体锚点；\n"
-            "  2. 亮起 5x5 绿灯，在 3 层高度 (z=156/124/92mm) × 5 点自动扫描 15 个 3D 位姿\n"
-            "     （头顶最高 278mm 绝对不撞相机，且自动做亮/灭灯差分屏蔽一切环境光干扰）；\n"
-            "  3. 直接求解两路相机的真 3x4 针孔投影矩阵 (P0, P1) + 自动测出物理桌面倾角抵消底座松动；\n"
+            "  2. 亮起 5x5 绿灯，在安全空域 3 层高度 (z=148/126/104mm, x∈[148,222], |y|<=48) 自动扫描\n"
+            "     （吸嘴尖端距桌面 >=24mm 绝不戳地、头顶远离吊装相机、前方避开立柱、自动亮/灭灯差分抗干扰）；\n"
+            "  3. 直接求解两路真 3x4 针孔矩阵 (P0, P1) + 自动采集空黄板 200~500 稠密散点拉平工作区纵向高度与桌面倾角；\n"
             "  4. 立即自动接管 1 层 / 2 层精准抓取，无需重启界面！\n\n是否开始？",
         ):
             return
@@ -1284,12 +1284,28 @@ class GraspDemoGUI:
                     ok1, f1 = self.cap1.read()
                     return (f0, f1) if (ok0 and ok1 and f0 is not None and f1 is not None) else None
 
+            def _set_res(w: int, h: int, mjpg: bool):
+                with self.cam_lock:
+                    for cap in (self.cap0, self.cap1):
+                        if cap is None:
+                            continue
+                        if mjpg:
+                            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(w))
+                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(h))
+                    for _ in range(5):
+                        if self.cap0 is not None:
+                            self.cap0.read()
+                        if self.cap1 is not None:
+                            self.cap1.read()
+
             try:
                 model = run_hands_free_auto_calibration(
                     self.pipeline.arm,
                     _grab,
                     cam0_index=self.cam0_override if self.cam0_override is not None else 0,
                     cam1_index=self.cam1_override if self.cam1_override is not None else 1,
+                    set_res_fn=_set_res,
                     log_cb=lambda m: self._post(self._append_log, m),
                     progress_cb=lambda img, txt: (
                         self._post(self._display_bgr, img),

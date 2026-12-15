@@ -453,6 +453,36 @@ def _fit_plane_stats(pts_3d: np.ndarray, ref_normal: Optional[np.ndarray] = None
     return out
 
 
+def _scale_grid_to_dims(
+    grid: np.ndarray,
+    frame_size: Tuple[int, int],
+    target_w: int,
+    target_h: int,
+) -> np.ndarray:
+    """将检测帧坐标映射回目标标定分辨率（与 _scale_grid_to_model 同源，支持 1280x720 16:9 -> 640x480 4:3 居中裁剪）。"""
+    fw, fh = float(frame_size[0]), float(frame_size[1])
+    mw, mh = float(target_w), float(target_h)
+    if abs(fw - mw) < 1e-3 and abs(fh - mh) < 1e-3:
+        return grid.copy()
+    out = grid.astype(np.float64).copy()
+    aspect_f = fw / max(1.0, fh)
+    aspect_m = mw / max(1.0, mh)
+    if abs(aspect_f - aspect_m) < 0.02:
+        out[:, :, 0] *= mw / max(1.0, fw)
+        out[:, :, 1] *= mh / max(1.0, fh)
+    elif aspect_f > aspect_m:
+        scale = mh / max(1.0, fh)
+        crop_x = 0.5 * (fw - mw / scale)
+        out[:, :, 0] = (out[:, :, 0] - crop_x) * scale
+        out[:, :, 1] = out[:, :, 1] * scale
+    else:
+        scale = mw / max(1.0, fw)
+        crop_y = 0.5 * (fh - mh / scale)
+        out[:, :, 0] = out[:, :, 0] * scale
+        out[:, :, 1] = (out[:, :, 1] - crop_y) * scale
+    return out
+
+
 def solve_stereo_led_tilt(
     grid0: np.ndarray,
     grid1: np.ndarray,
@@ -461,10 +491,15 @@ def solve_stereo_led_tilt(
     model0: CameraModel,
     model1: CameraModel,
     ref_normal: Optional[np.ndarray] = None,
+    auto_stereo=None,
 ) -> dict[str, Any]:
-    """自动解决 5x5 四向对称配对，三角化 25 颗灯珠并拟合 3D 倾角。"""
-    g0 = _scale_grid_to_model(grid0, size0, model0)
-    g1_base = _scale_grid_to_model(grid1, size1, model1)
+    """自动解决 5x5 四向对称配对，三角化 25 颗灯珠并拟合 3D 倾角（支持免手拖 DLT (P0,P1) 直算！）。"""
+    if auto_stereo is not None:
+        g0 = _scale_grid_to_dims(grid0, size0, int(auto_stereo.image_width), int(auto_stereo.image_height))
+        g1_base = _scale_grid_to_dims(grid1, size1, int(auto_stereo.image_width), int(auto_stereo.image_height))
+    else:
+        g0 = _scale_grid_to_model(grid0, size0, model0)
+        g1_base = _scale_grid_to_model(grid1, size1, model1)
 
     best = None
     for rot_k in range(4):
@@ -476,7 +511,10 @@ def solve_stereo_led_tilt(
         for r in range(5):
             for c in range(5):
                 try:
-                    p, gap, ang = triangulate(model0, g0[r, c], model1, g1[r, c])
+                    if auto_stereo is not None:
+                        p, gap, ang = auto_stereo.triangulate(g0[r, c], g1[r, c])
+                    else:
+                        p, gap, ang = triangulate(model0, g0[r, c], model1, g1[r, c])
                 except Exception:
                     ok = False
                     break
@@ -875,7 +913,11 @@ def _save_jacobian_cache(cache_path: Path, data: dict[str, Any]) -> None:
 
 
 def _fast_move_ori(mc, xyz: Sequence[float], ori: Sequence[float], speed: int = 28, settle_s: float = 0.28) -> Optional[list[float]]:
-    """快速且安全的腕部小幅调平移动（等待停稳 + 短消抖）。"""
+    """快速且安全的腕部小幅调平移动（含物理包络防戳地/防撞相机立柱校核 + 等待停稳）。"""
+    from .arm_wrapper import SAFE_FLANGE_Z_MAX, check_joint_path_envelope_safety
+
+    if not (96.0 <= float(xyz[2]) <= SAFE_FLANGE_Z_MAX):
+        return None
     a = mc.get_angles()
     if not isinstance(a, (list, tuple)) or len(a) != 6 or a[0] == -1:
         return None
@@ -887,6 +929,11 @@ def _fast_move_ori(mc, xyz: Sequence[float], ori: Sequence[float], speed: int = 
         return None
     ik_f = [float(v) for v in ik]
     if max(abs(ik_f[i] - cur_a[i]) for i in range(6)) > 30.0:
+        return None
+    ok_env, _ = check_joint_path_envelope_safety(
+        cur_a, ik_f, min_flange_z=94.0, max_flange_z=SAFE_FLANGE_Z_MAX, min_tip_z=12.0
+    )
+    if not ok_env:
         return None
     mc.send_angles(ik_f, int(speed), _async=True)
     time.sleep(0.22)
@@ -950,7 +997,11 @@ def load_high_z_tilt_ref(out_dir: Optional[Path] = None) -> Optional[dict[str, A
 
 
 def _transit_arm_pose(mc, xyz: Sequence[float], ori: Sequence[float], speed: int = 18) -> Optional[list[float]]:
-    """常规大跨度安全转移（如从 binD 停放位飞往桌面中央），允许正常 J1 摆角但严守物理限位。"""
+    """常规大跨度安全转移（如从 binD 停放位飞往桌面中央），严守关节限位与防戳地/防撞相机立柱包络。"""
+    from .arm_wrapper import SAFE_FLANGE_Z_MAX, check_joint_path_envelope_safety
+
+    if not (96.0 <= float(xyz[2]) <= SAFE_FLANGE_Z_MAX):
+        return None
     a = mc.get_angles()
     if not isinstance(a, (list, tuple)) or len(a) != 6 or a[0] == -1:
         return None
@@ -968,6 +1019,11 @@ def _transit_arm_pose(mc, xyz: Sequence[float], ori: Sequence[float], speed: int
     if abs(ik_f[5] - cur_a[5]) > 140.0:
         alt = ik_f[5] - 360.0 if ik_f[5] > cur_a[5] else ik_f[5] + 360.0
         ik_f[5] = max(-170.0, min(170.0, alt))
+    ok_env, _ = check_joint_path_envelope_safety(
+        cur_a, ik_f, min_flange_z=94.0, max_flange_z=SAFE_FLANGE_Z_MAX, min_tip_z=12.0
+    )
+    if not ok_env:
+        return None
     mc.send_angles(ik_f, int(speed), _async=True)
     time.sleep(0.45)
     t_start = time.perf_counter()
@@ -1032,12 +1088,12 @@ def calibrate_high_z_tilt_ref(
     init_ori = [179.0, 0.0, rz_use]
 
     emit(f"[标定z=166零点] 1/3 移至中央甜区 ({cx:.0f},{cy:.0f}, z={z_low:.0f}mm) ...")
-    # 先抬安全高度再水平移动，避免碰桌边/箱子
+    # 先抬安全高度再水平移动，避免碰桌边/箱子或撞相机天花板
     if isinstance(cur, (list, tuple)) and len(cur) == 6 and cur[0] != -1 and float(cur[2]) < 195.0:
-        _go([float(cur[0]), float(cur[1]), 205.0], [float(cur[3]), float(cur[4]), float(cur[5])], 18)
-    m_hi = _go([cx, cy, 205.0], init_ori, 18)
+        _go([float(cur[0]), float(cur[1]), 202.0], [float(cur[3]), float(cur[4]), float(cur[5])], 18)
+    m_hi = _go([cx, cy, 202.0], init_ori, 18)
     if m_hi is None:
-        raise RuntimeError(f"无法移到中央高空 ({cx:.0f},{cy:.0f},205)")
+        raise RuntimeError(f"无法移到中央高空 ({cx:.0f},{cy:.0f},202)")
     init_ori[2] = float(m_hi[5])
     m_lo = _go([cx, cy, z_low], init_ori, 15)
     if m_lo is None:
@@ -1150,15 +1206,23 @@ def fast_visual_level_arm(
     rescued_from_edge = False
     stamp = time.strftime("%H%M%S")
 
-    # 高度防畸变策略：
-    # - z <= 152mm：直接用标定甜区 World-Z，严格要求 gap<=0.90mm 且 15.2<=side<=16.5mm；
-    # - z > 152mm（如安全越过双层叠块的 z=166mm）：若已标定 high_z_tilt_ref.json，则以 ref_normal_166 为零点基准
-    #   直接在高空精确调平（0 假倾角、0 撞叠块！）；若未标定则安全跳过防掰歪。
+    # 优先接入免手拖 3D 双目 DLT (P0, P1)：任意镜头机位、高空 z=168mm 均零假倾角，直接相对物理桌面法向量调平！
+    from .auto_stereo import AutoStereoDLT
+
+    auto_dlt = AutoStereoDLT.load_default()
     active_ref_normal: Optional[np.ndarray] = None
     gap_limit = 0.90
     side_lo, side_hi = 15.2, 16.5
     using_high_z_ref = False
-    if float(work_xyz[2]) > 152.0:
+    if auto_dlt is not None:
+        active_ref_normal = np.asarray(auto_dlt.table_normal, dtype=np.float64)
+        gap_limit = 2.6
+        side_lo, side_hi = 13.0, 18.5
+        using_high_z_ref = True
+        emit(
+            f"[DLT 25点LED视觉准直] z={work_xyz[2]:.0f}mm 直接使用最新 3D 双目 DLT 矩阵 + 真实桌面法向量闭环调平..."
+        )
+    elif float(work_xyz[2]) > 152.0:
         hz_ref = load_high_z_tilt_ref(out_p)
         z_ref_hi = float(hz_ref.get("z_high_mm", 166.0)) if hz_ref is not None else 166.0
         if hz_ref is not None and abs(float(work_xyz[2]) - z_ref_hi) <= 8.0:
@@ -1194,10 +1258,10 @@ def fast_visual_level_arm(
             return None
         avg0 = np.clip(np.mean([x.astype(np.float32) for x in f0s], axis=0), 0, 255).astype(np.uint8)
         avg1 = np.clip(np.mean([x.astype(np.float32) for x in f1s], axis=0), 0, 255).astype(np.uint8)
-        res = run_on_frames(avg0, avg1, model0, model1, color, out_p, tag=tag, ref_normal=active_ref_normal)
+        res = run_on_frames(avg0, avg1, model0, model1, color, out_p, tag=tag, ref_normal=active_ref_normal, auto_stereo=auto_dlt)
         if res is not None:
             return res
-        return run_on_frames(f0s[-1], f1s[-1], model0, model1, color, out_p, tag=tag, ref_normal=active_ref_normal)
+        return run_on_frames(f0s[-1], f1s[-1], model0, model1, color, out_p, tag=tag, ref_normal=active_ref_normal, auto_stereo=auto_dlt)
 
     try:
         mc.set_color(*led_rgb)
@@ -1655,6 +1719,7 @@ def run_on_frames(
     out_dir: Path,
     tag: str,
     ref_normal: Optional[np.ndarray] = None,
+    auto_stereo=None,
 ) -> Optional[dict[str, Any]]:
     g0, roi0, msg0 = extract_led_grid_5x5(f0, color=color)
     g1, roi1, msg1 = extract_led_grid_5x5(f1, color=color)
@@ -1664,7 +1729,9 @@ def run_on_frames(
 
     h0, w0 = f0.shape[:2]
     h1, w1 = f1.shape[:2]
-    solved = solve_stereo_led_tilt(g0, g1, (w0, h0), (w1, h1), model0, model1, ref_normal=ref_normal)
+    solved = solve_stereo_led_tilt(
+        g0, g1, (w0, h0), (w1, h1), model0, model1, ref_normal=ref_normal, auto_stereo=auto_stereo
+    )
     res = solved["result"]
 
     out_dir.mkdir(parents=True, exist_ok=True)

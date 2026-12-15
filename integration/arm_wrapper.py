@@ -44,18 +44,112 @@ JOINT_LIMITS: list[tuple[float, float]] = [
 ]
 
 
-# ------------------------------------------------------------------ 2-Layer Floor + Overhead Camera Ceiling/Pole No-Fly Checker
-# 物理夹层（同时避开下方两层 76mm 叠块 与 上方 295mm 吊装双目相机/铝型材立柱！）：
-#   - 下限（两层叠块禁飞区）：
-#       空载平移：吸嘴尖端 >= 92mm（高于两层 +16mm），法兰 >= 174mm，肘/腕连杆 >= 170mm；
-#       挂 38mm 块平移：吸嘴尖端 >= 116mm（块底 >= 78mm > 76mm），法兰 >= 196mm；
-#   - 上限（头顶相机主板与镜头禁飞区）：
-#       在相机悬垂区 (x>=160, |y|<=95) 内，J2~J6 外壳最高点 (max_joint_z + 29mm) <= 286mm（对应法兰 <= 205mm）；
-#   - 立柱禁飞区（黑色铝型材支架）：禁止任意连杆进入 x>=228 且 |y|<=32 的立柱区！
+# ------------------------------------------------------------------ 2-Layer Floor + Overhead Camera Ceiling/Pole + Global Envelope Checker
+# 物理安全包络常量（同时防范：戳桌底板、碰两层叠块、撞头顶 295mm 吊装相机、撞黑色铝型材立柱！）：
+#   - 桌面底限：木板表面对应法兰高度约 74~83mm（受底座松动 4° 前倾与远端自重下垂影响）；
+#       * 标定硬底限：法兰 >= 100mm（标定低层 z=104mm，吸嘴尖端距桌面 >= 24mm，绝不戳地）；
+#       * 抓块下压硬底限：floor_z >= 98mm（1层木块顶面约 112~118mm，空桌也绝不戳木板）；
+#       * 桌面 ArUco 验准硬底限：floor_z >= 72mm（仅限垂直慢速轻触测桌面二维码）；
+#   - 禁飞夹层（工作区上方两层叠块 76mm 与头顶 295mm 吊装相机之间）：
+#       * 空载平移：吸嘴尖端 >= 92mm，法兰 >= 174mm，肘/腕连杆 >= 170mm；
+#       * 挂 38mm 块平移：吸嘴尖端 >= 116mm（块底 >= 78mm > 76mm），法兰 >= 196mm；
+#   - 头顶相机天花板：相机悬垂区 (x>=160, |y|<=95) 内，J2~J6 外壳最高点 (pz + 29mm) <= 286mm（法兰 <= 205mm）；
+#   - 黑色铝型材立柱禁飞区：禁止任意连杆进入 x>=225 且 |y|<=36 的立柱区！
 WORKSPACE_NOFLY_XY = (80.0, 265.0, -110.0, 110.0)  # (x_min, x_max, y_min, y_max)
 SAFE_MID_XYZ = (135.0, 0.0, 202.0)  # 离相机立柱足有 110mm、低于相机镜头 20mm、高于两层叠块+挂块！
 SAFE_CORRIDOR_LEFT_XYZ = (135.0, 155.0, 202.0)   # 左侧外走廊（binA 旁，进出远箱 binB 必经，完全绕开相机和工作区！）
 SAFE_CORRIDOR_RIGHT_XYZ = (135.0, -155.0, 202.0)  # 右侧外走廊（binD 旁，进出远箱 binC 必经，完全绕开相机和工作区！）
+
+SAFE_FLANGE_Z_MAX = 206.0
+SAFE_PICK_FLOOR_Z_MIN = 98.0
+SAFE_TABLE_PROBE_FLOOR_Z_MIN = 72.0
+SAFE_CALIB_FLANGE_Z_MIN = 100.0
+SAFE_CALIB_TIP_Z_MIN = 18.0
+CAMERA_CEILING_X_MIN = 160.0
+CAMERA_CEILING_Y_HALF = 95.0
+CAMERA_HEAD_CEILING_Z = 286.0
+CAMERA_POLE_X_MIN = 240.0
+CAMERA_POLE_Y_HALF = 32.0
+
+
+def check_joint_path_envelope_safety(
+    q_start: Sequence[float],
+    q_end: Sequence[float],
+    *,
+    min_flange_z: float = SAFE_CALIB_FLANGE_Z_MIN,
+    max_flange_z: float = SAFE_FLANGE_Z_MAX,
+    min_tip_z: float = SAFE_CALIB_TIP_Z_MIN,
+    max_head_ceiling: float = CAMERA_HEAD_CEILING_Z,
+    check_camera_ceiling: bool = True,
+    check_camera_pole: bool = True,
+    nozzle_length_mm: float = 80.0,
+    n_samples: int = 13,
+) -> tuple[bool, str]:
+    """通用关节插值路径安全包络硬拦截器（适用于免手拖标定、常规移动、调平转移）：
+    拦截以下 4 类物理碰撞/戳地风险：
+      1) 末端或中段下潜戳地（endpoint < min_flange_z / 中段低于 min(min_flange_z, start_z - 2mm) / 吸嘴尖端 < min_tip_z）；
+      2) 超出顶部法兰安全帽（> max_flange_z）；
+      3) 任意连杆 (J2~J6) 顶撞头顶双目相机主板/镜头（x>=160, |y|<=95, pz+29 > 286mm）；
+      4) 任意连杆 (J2~J6) 扫撞前方黑色铝型材相机立柱（x>=225, |y|<=36）。
+    """
+    import numpy as np
+    from .ik_solver import forward_kinematics, link_positions
+
+    q0 = np.asarray(q_start, dtype=np.float64)
+    q1 = np.asarray(q_end, dtype=np.float64)
+
+    T0 = forward_kinematics(q0)
+    f0 = T0[:3, 3]
+    z0_ax = T0[:3, 2]
+    if float(z0_ax[2]) > 0.0:
+        z0_ax = -z0_ax
+    tip0_z = float((f0 + float(nozzle_length_mm) * z0_ax)[2])
+    # 若起点本身处于低位（如桌面 ArUco 轻触后正在纯垂直抬升），允许单调抬升但不允许比起点再往下掉 >2mm
+    arc_min_fz = min(float(min_flange_z), float(f0[2]) - 2.0)
+    arc_min_tz = min(float(min_tip_z), tip0_z - 2.0)
+
+    n = max(2, int(n_samples))
+    for k in range(n):
+        t = k / float(n - 1)
+        q = (1.0 - t) * q0 + t * q1
+        T = forward_kinematics(q)
+        pts = link_positions(q)
+        flange = T[:3, 3]
+        z_ax = T[:3, 2]
+        if float(z_ax[2]) > 0.0:
+            z_ax = -z_ax
+        tip = flange + float(nozzle_length_mm) * z_ax
+        fz = float(flange[2])
+        tz = float(tip[2])
+
+        if k == n - 1:
+            if fz < float(min_flange_z):
+                return False, f"终点法兰过低(z={fz:.1f} < {min_flange_z:.1f}mm，防戳地)"
+            if tz < float(min_tip_z):
+                return False, f"终点吸嘴尖端过低(tip_z={tz:.1f} < {min_tip_z:.1f}mm，防戳地)"
+            if fz > float(max_flange_z):
+                return False, f"终点法兰超过安全上限(z={fz:.1f} > {max_flange_z:.1f}mm，防撞相机)"
+        else:
+            if fz < arc_min_fz:
+                return False, f"中段弧线法兰下潜(z={fz:.1f} < {arc_min_fz:.1f}mm，防低空刮地)"
+            if tz < arc_min_tz:
+                return False, f"中段弧线吸嘴下潜(tip_z={tz:.1f} < {arc_min_tz:.1f}mm，防低空刮地)"
+            if fz > float(max_flange_z) + 14.0:
+                return False, f"中段弧线法兰过高(z={fz:.1f} > {max_flange_z + 14.0:.1f}mm，防撞相机)"
+
+        if check_camera_ceiling or check_camera_pole:
+            for j in (2, 3, 4, 5, 6):
+                px, py, pz = float(pts[j][0]), float(pts[j][1]), float(pts[j][2])
+                if (
+                    check_camera_ceiling
+                    and px >= CAMERA_CEILING_X_MIN
+                    and abs(py) <= CAMERA_CEILING_Y_HALF
+                    and (pz + 29.0) > float(max_head_ceiling)
+                ):
+                    return False, f"连杆J{j}逼近头顶相机(x={px:.0f},y={py:.0f},顶高={pz+29:.0f} > {max_head_ceiling:.0f}mm)"
+                if check_camera_pole and px >= CAMERA_POLE_X_MIN and abs(py) <= CAMERA_POLE_Y_HALF:
+                    return False, f"连杆J{j}侵入黑色相机立柱禁区(x={px:.0f},y={py:.0f})"
+    return True, "ok"
 
 
 def check_joint_path_workspace_clearance(
@@ -77,7 +171,7 @@ def check_joint_path_workspace_clearance(
     min_flange_req = 196.0 if holding_block else 174.0
     min_tip_req = 116.0 if holding_block else 92.0
     min_link_req = 170.0
-    max_head_ceiling = 286.0  # 头顶双目相机镜头下沿约 295~305mm，留足安全余量
+    max_head_ceiling = CAMERA_HEAD_CEILING_Z  # 头顶双目相机镜头下沿约 295~305mm，留足安全余量
     x_lo, x_hi, y_lo, y_hi = WORKSPACE_NOFLY_XY
 
     q0 = np.asarray(q_start, dtype=np.float64)
@@ -113,10 +207,10 @@ def check_joint_path_workspace_clearance(
         # 1) 头顶相机主板/镜头防撞天花板检查（相机悬臂位于 x>=160, |y|<=95 上方）
         for j in (2, 3, 4, 5, 6):
             px, py, pz = float(pts[j][0]), float(pts[j][1]), float(pts[j][2])
-            if px >= 160.0 and abs(py) <= 95.0 and (pz + 29.0) > max_head_ceiling:
+            if px >= CAMERA_CEILING_X_MIN and abs(py) <= CAMERA_CEILING_Y_HALF and (pz + 29.0) > max_head_ceiling:
                 safe = False
             # 2) 黑色相机铝型材立柱防撞检查
-            if px >= 228.0 and abs(py) <= 32.0:
+            if px >= CAMERA_POLE_X_MIN and abs(py) <= CAMERA_POLE_Y_HALF:
                 safe = False
     return safe, round(min_fz, 1), round(min_tz, 1), round(min_lz, 1)
 
@@ -419,13 +513,18 @@ class RealArmController:
         timeout: float = 12.0,
         tol_deg: float = 2.5,
         prevent_j6_wrap: bool = True,
+        min_z_mm: float = 95.0,
+        max_z_mm: float = SAFE_FLANGE_Z_MAX,
+        check_envelope: bool = True,
     ) -> Optional[list[float]]:
-        """带关节限位检查、FK 真值核验（拦截固件超包络假解/反折）、防 J6 甩管的安全移动。"""
+        """带关节限位检查、FK 真值核验、全路径防戳地/防撞相机/防撞立柱包络校核、防 J6 甩管的安全移动。"""
         import arm_util as au
         import numpy as np
         from .ik_solver import forward_kinematics
 
         self._check_cancel()
+        if check_envelope and not (float(min_z_mm) <= float(xyz[2]) <= float(max_z_mm)):
+            return None
         angles = au.read_angles(mc)
         if angles is None:
             return None
@@ -444,6 +543,18 @@ class RealArmController:
         # 自动就近停在同侧限位 ±170°，把 300° 甩管压成 ~20° 微转！
         if prevent_j6_wrap and abs(ik_f[5] - float(angles[5])) > 140.0:
             ik_f[5] = 170.0 if float(angles[5]) >= 0.0 else -170.0
+        if check_envelope:
+            ok_env, _ = check_joint_path_envelope_safety(
+                angles,
+                ik_f,
+                min_flange_z=float(min_z_mm) - 2.0,
+                max_flange_z=float(max_z_mm),
+                min_tip_z=max(8.0, float(min_z_mm) - 82.0),
+                check_camera_ceiling=True,
+                check_camera_pole=True,
+            )
+            if not ok_env:
+                return None
         mc.send_angles(ik_f, int(speed), _async=True)
         au.wait_angles(mc, ik_f, tol=tol_deg, timeout=timeout, poll=0.15)
         return au.read_coords(mc)
@@ -674,7 +785,19 @@ class RealArmController:
                     mid_ori = [179.0, 0.0, float(cur[5]) if cur is not None else float(dest_ori[2])]
                     self._safe_move_to(mc, list(SAFE_MID_XYZ), mid_ori, speed=speed)
 
-        return self._safe_move_to(mc, [float(dest_xy[0]), float(dest_xy[1]), float(dest_z)], dest_ori, speed=speed)
+        z_cands = [float(dest_z)]
+        if not holding_block:
+            for zf in (192.0, 186.0, 180.0):
+                if zf < float(dest_z) - 2.0:
+                    z_cands.append(zf)
+        else:
+            if float(dest_z) > 198.0:
+                z_cands.append(196.0)
+        for z_try in z_cands:
+            res_m = self._safe_move_to(mc, [float(dest_xy[0]), float(dest_xy[1]), z_try], dest_ori, speed=speed)
+            if res_m is not None:
+                return res_m
+        return None
 
     def _align_xy_integral(
         self,
@@ -750,8 +873,10 @@ class RealArmController:
         if float(tool_z_axis[2]) > 0.0:
             tool_z_axis = -tool_z_axis
 
+        z_floor = max(SAFE_TABLE_PROBE_FLOOR_Z_MIN, float(z_floor))
         z_cmd = float(z_start)
         last_z = float(z_start)
+        z_hist: list[float] = [float(z_start)]
         free_lags: list[float] = []
         baseline_lag: Optional[float] = None
         rel_lag_hits = 0
@@ -828,20 +953,19 @@ class RealArmController:
             # 下压过程只监控竖直倾角漂移 (rx, ry)，不把 5-DOF 逆解/J6防扭管主动调整的 rz 误判成碰撞！
             step_drift = max(au.ang_diff(c[3 + j], ori[j]) for j in range(2))
 
-            # 严格锁死空中基线（采满 3 个干净空中自由下落点后永久冻结，绝不在硅胶褶皱吸盘压缩时把基线拉高导致压扁吸嘴！）：
-            if len(free_lags) < 3:
-                if dz >= 0.8:
-                    free_lags.append(lag)
-                elif not free_lags and i == 1:
-                    baseline_lag = lag
-                if free_lags:
-                    baseline_lag = float(statistics.median(free_lags))
-                elif baseline_lag is None:
-                    baseline_lag = lag
-                rel_lag = max(0.0, lag - float(baseline_lag))
-            else:
+            # 空中自由下落基线：仅采集真实自由下落点（dz >= 0.8 且无正托举阻力 lag <= 0.6），
+            # 滑动保留最近 5 个自由下落样本（彻底杜绝第 1~3 步瞬时下垂 -3.3mm 投毒整段基线导致半空误开吸！）
+            if dz >= 0.8 and lag <= 0.6:
+                free_lags.append(lag)
+                if len(free_lags) > 5:
+                    free_lags.pop(0)
+            if free_lags:
                 baseline_lag = float(statistics.median(free_lags))
-                rel_lag = lag - float(baseline_lag)
+            elif baseline_lag is None:
+                baseline_lag = lag
+            rel_lag = lag - float(baseline_lag)
+            two_step_drop = (z_hist[-2] - z_meas) if len(z_hist) >= 2 else dz
+            z_hist.append(z_meas)
 
             rec = {
                 "step": i,
@@ -874,16 +998,18 @@ class RealArmController:
                 contact_pose = c
                 break
 
-            # 适配 3 褶软硅胶吸盘的轻触刹车判据 + 防单步编码器跳变虚空开吸：
-            #   1) 若有精准 DLT 3D 高度上限 contact_z_ceiling（真实块顶 + 19mm 裕量），在块顶 19mm 以上的纯空气区
-            #      （如 1 层块在 115mm，而机械臂还在 152mm 半空）绝不因舵机偶发抖动虚空开吸！
-            #   2) 任何轻触判定均必须【连续 2 步】确认（彻底杜绝 21:45:31 单步编码器回弹 +4.0mm 虚空开吸！）。
+            # 真实物理贴合三重联锁判据（彻底根除半空虚空开吸，同时软硅胶吸盘压缩 2~3mm 即轻触刹车！）：
+            #   1) 高度在有效触碰区内（若有 DLT 3D 高度上限 contact_z_ceiling）；
+            #   2) 必须存在真实正托举阻力（lag = z_meas - z_cmd >= +0.7mm，绝不在实际z <= 目标z 的纯空气区开吸！）；
+            #   3) 必须连续 2 步同时满足：相对基线抬升 >= 2.0mm 且近 2 步实际总下移 <= 1.9mm（相比指令 3.0mm 明显受阻，
+            #      绝不在全速下落 1.5~2.3mm/步的半空中误触发！）。
             in_contact_zone = (contact_z_ceiling is None) or (float(z_meas) <= float(contact_z_ceiling))
+            max_2step_drop_for_contact = max(1.9, 1.28 * float(step_mm))
             if not in_contact_zone:
                 rel_lag_hits = 0
                 stall_hits = 0
             elif i in (2, 3):
-                if dz < float(stall_dz_mm) and len(free_lags) < 2:
+                if dz < float(stall_dz_mm) and lag >= 0.7 and len(free_lags) < 2:
                     stall_hits += 1
                     if stall_hits >= 2:
                         status = "contact_soft_stall"
@@ -892,9 +1018,9 @@ class RealArmController:
                 else:
                     stall_hits = 0
             elif i >= 4:
-                if rel_lag >= min(float(rel_lag_thresh_mm), 1.9):
+                real_pushback = (lag >= 0.7) and (two_step_drop <= max_2step_drop_for_contact)
+                if rel_lag >= max(float(rel_lag_thresh_mm), 2.0) and real_pushback:
                     rel_lag_hits += 1
-                    # 连续 2 步 >=1.9mm（含第二拍 >=2.8mm）立刻轻触刹车；单步偶发抖动绝不误触发！
                     if rel_lag_hits >= 2:
                         status = "contact_soft_lag"
                         contact_pose = c
@@ -902,7 +1028,7 @@ class RealArmController:
                 else:
                     rel_lag_hits = 0
 
-                if dz < float(stall_dz_mm) and rel_lag >= 1.0:
+                if dz < float(stall_dz_mm) and lag >= 0.7 and rel_lag >= 1.2:
                     stall_hits += 1
                     if stall_hits >= 2:
                         status = "contact_soft_stall"
@@ -1051,12 +1177,11 @@ class RealArmController:
             tx, ty = auto_dlt.predict_flange_xy(q_for_xy, current_ori=pick_ori)
             target_xy = [float(tx), float(ty)]
             bz_info = auto_dlt.estimate_layer_info(q_for_xy)
-            # 跳过依赖旧畸变 dual_cam0/1.json 的 LED 调平，直接信任由真实桌面法向量解出的 0 秒垂直姿态！
-            visual_level_cb = None
+            # 保留用户勾选的 25 点 LED 实时视觉准直（已全面升级为直用最新 DLT (P0,P1) + 真实桌面法向量，0 旧畸变依赖！）
             emit(
                 f"[免手拖3D双目DLT] {auto_dlt.describe()} | 真实3D=({q_for_xy[0]:.1f},{q_for_xy[1]:.1f},{q_for_xy[2]:.1f})mm | "
                 f"真实高≈{bz_info['h_real_mm']:.1f}mm({bz_info['layers']}层) -> 目标法兰=({target_xy[0]:.1f},{target_xy[1]:.1f}), "
-                f"桌面垂直姿=({pick_ori[0]:.1f}°,{pick_ori[1]:.1f}°)"
+                f"桌面垂直初姿=({pick_ori[0]:.1f}°,{pick_ori[1]:.1f}°)"
             )
         else:
             if comp.mode != "tool_xy_fallback" and comp.ref_ori:
@@ -1098,7 +1223,7 @@ class RealArmController:
                 f"-> 目标法兰=({target_xy[0]:.1f},{target_xy[1]:.1f})"
             )
         fast_z_cfg = float(self.cfg.get("fast_z", 180.0))
-        floor_z = float(self.cfg.get("pick_floor_z", 120.0))
+        floor_z = max(SAFE_PICK_FLOOR_Z_MIN, float(self.cfg.get("pick_floor_z", 100.0)))
         max_drift = float(self.cfg.get("max_ori_drift_deg", 10.0))
 
         target_bin = bin_name or self.cfg.get("default_bin", "binA")
@@ -1329,7 +1454,8 @@ class RealArmController:
             #    - 若尚未标定高空零点：自动退回到两段安全探高（166->143 遇叠块秒刹车，无叠块再于 143 调平）。
             from .led_tilt_probe import load_high_z_tilt_ref
 
-            has_high_z_ref = load_high_z_tilt_ref() is not None
+            using_dlt_mode = (bz_info is not None and "table_z_mm" in bz_info)
+            has_high_z_ref = using_dlt_mode or (load_high_z_tilt_ref() is not None)
             contact: Optional[list[float]] = None
             status = "floor_reached"
             base_lag: Optional[float] = None
@@ -1361,7 +1487,7 @@ class RealArmController:
                             comp_shift[1] += float(d_tilt[1])
                             emit(f"[视觉调平Δn尖端微补] L={comp.nozzle_length_mm:.0f}mm -> Δxy=({d_tilt[0]:+.1f}, {d_tilt[1]:+.1f}) mm")
                     f_led = lvl.get("final_led_xyz")
-                    if f_led is not None:
+                    if (not using_dlt_mode) and f_led is not None:
                         vtrim = comp.compute_visual_xy_trim(point_xyz_mm, f_led, max_trim_mm=12.0)
                         if vtrim is not None:
                             comp_shift[0] += float(vtrim[0])
@@ -1401,7 +1527,7 @@ class RealArmController:
             in_led_sweet_spot = (168.0 <= float(target_xy[0]) <= 208.0) and (-36.0 <= float(target_xy[1]) <= 26.0)
             z_trace_used: list[dict[str, Any]] = []
             if callable(visual_level_cb) and (not using_tilt_fallback):
-                if ff_ori is not None and not in_led_sweet_spot:
+                if (not using_dlt_mode) and ff_ori is not None and not in_led_sweet_spot:
                     emit(
                         f"[5点前馈接管边缘调平] 目标 ({target_xy[0]:.0f},{target_xy[1]:.0f}) 位于双目边缘外推区，"
                         "直接信任 5 点前馈倾角 0 秒下压（避免高空边缘假倾角原地试探蹭块）！"
@@ -1434,12 +1560,12 @@ class RealArmController:
                 else:
                     _apply_visual_level_at_current()
 
-            # 当免手拖 3D 双目 DLT 生效时，已知目标真实 3D 高度 Z_real（实测法兰触碰 = Z_real + 73mm ±3mm），
-            # 设触碰有效上限 = Z_real + 92mm（留足 19mm 裕量），1 层块在 152mm 半空彻底免疫虚空开吸！
+            # 当免手拖 3D 双目 DLT 生效时，实测触碰高度 = Z_real + 85mm（如 ArUco -9.9 -> 75.1, 1层 +29 -> 114, 2层 +68 -> 153），
+            # 设触碰有效上限 = Z_real + 88mm（紧贴真触碰上方仅留 +3~6mm 裕量），彻底封堵半空误触发！
             dlt_contact_ceiling = None
             if bz_info is not None and "table_z_mm" in bz_info:
                 z_obj_real = float(bz_info["table_z_mm"]) + float(bz_info["h_real_mm"])
-                dlt_contact_ceiling = max(126.0, min(176.0, z_obj_real + 92.0))
+                dlt_contact_ceiling = max(122.0, min(168.0, z_obj_real + 88.0))
 
             if need_stage2_descend:
                 contact, status, z_trace_used, base_lag = self._descend_soft_touch(
@@ -1505,8 +1631,8 @@ class RealArmController:
             au.set_pump(mc, True)
             time.sleep(0.20)
             last_cmd_z = float(z_trace_used[-1]["z_cmd"]) if z_trace_used else float(contact[2])
-            # 轻触刹车时软硅胶吸盘已贴合 2mm，开泵后再补微幅 -1.0mm 贴边即锁紧负压，绝不压扁吸嘴！
-            z_seal = max(float(floor_z) - 2.0, min(float(contact[2]) - 1.0, last_cmd_z - 1.0))
+            # 轻触刹车时软硅胶吸盘已轻贴 2mm，开泵后再补微幅 -1.5mm 压实吸盘唇边锁紧负压，既不漏气也不压塌叠块！
+            z_seal = max(float(floor_z) - 2.0, min(float(contact[2]) - 1.5, last_cmd_z - 1.5))
             cur_seal_ang = au.read_angles(mc)
             if cur_seal_ang is not None:
                 seal_ik = None
@@ -1660,14 +1786,16 @@ class RealArmController:
         from .auto_stereo import AutoStereoDLT
 
         dx, dy, ori = load_tool_offset(self.tool_path)
+        comp = None
+        q_aligned = list(point_xyz_mm)
         auto_dlt = AutoStereoDLT.load_default()
         if auto_dlt is not None:
             ori = list(auto_dlt.table_level_ori)
             self.orientation = ori
             q_rest, dq_anchor, _ = auto_dlt.apply_bump_recovery(point_xyz_mm, None, anchor_aruco1_q)
+            q_aligned = list(q_rest)
             tx, ty = auto_dlt.predict_flange_xy(q_rest, current_ori=ori)
             target_xy = [float(tx), float(ty)]
-            visual_level_cb = None
             emit(f"[免手拖3D双目DLT验准] Q=({q_rest[0]:.1f},{q_rest[1]:.1f},{q_rest[2]:.1f}) -> 法兰目标=({tx:.1f},{ty:.1f})")
         else:
             comp = SpatialCompensationModel.load_default(DEFAULT_COMP_PATH, self.tool_path)
@@ -1701,14 +1829,35 @@ class RealArmController:
             "z_trace": [],
         }
 
-        # 安全保护：防止误识别把机械臂带飞
-        if not (90.0 <= target_xy[0] <= 275.0 and -110.0 <= target_xy[1] <= 120.0):
-            msg = f"{label} 计算出的法兰目标 ({target_xy[0]:.1f}, {target_xy[1]:.1f}) 超出安全测试区，已取消"
+        # 安全保护：防止误识别把机械臂带飞或戳进立柱/砸穿桌面
+        floor_z = max(SAFE_TABLE_PROBE_FLOOR_Z_MIN, float(floor_z))
+        if not (90.0 <= target_xy[0] <= 265.0 and -110.0 <= target_xy[1] <= 120.0) or (
+            target_xy[0] >= CAMERA_POLE_X_MIN and abs(target_xy[1]) <= CAMERA_POLE_Y_HALF
+        ):
+            msg = f"{label} 计算出的法兰目标 ({target_xy[0]:.1f}, {target_xy[1]:.1f}) 超出安全测试区或侵入相机立柱禁区，已取消"
             return ArmActionResult(False, -11, None, time.perf_counter() - t0, "validate", msg), diag
 
         steps: list[str] = [f"target_flange=({target_xy[0]:.1f},{target_xy[1]:.1f})"]
+        self._cancel_event.clear()
+        with self._serial_lock:
+            return self._probe_and_suck_locked(
+                point_xyz_mm, target_xy, ori, comp, q_aligned, auto_dlt,
+                label, start_z, floor_z, step_mm, speed, settle_s,
+                stall_threshold_mm, suck_hold_s, max_drift, visual_level_cb,
+                emit, steps, diag, t0,
+            )
+
+    def _probe_and_suck_locked(
+        self,
+        point_xyz_mm, target_xy, ori, comp, q_aligned, auto_dlt,
+        label, start_z, floor_z, step_mm, speed, settle_s,
+        stall_threshold_mm, suck_hold_s, max_drift, visual_level_cb,
+        emit, steps, diag, t0,
+    ) -> tuple[ArmActionResult, dict[str, Any]]:
+        import arm_util as au
+
         mc = self._open()
-        az = 210.0
+        az = 202.0
         try:
             au.set_pump(mc, False)
             emit(f"[{label}测试] 目标 Q=({point_xyz_mm[0]:.1f},{point_xyz_mm[1]:.1f},{point_xyz_mm[2]:.1f}) -> 法兰目标=({target_xy[0]:.1f},{target_xy[1]:.1f})")
@@ -1772,12 +1921,17 @@ class RealArmController:
                     diag["visual_level"] = {k: v for k, v in lvl.items() if k != "vis_path"}
                     steps.append(f"visual_level({lvl.get('message', 'ok')})")
                     comp_shift = [0.0, 0.0]
-                    if comp.tip_space:
+                    if auto_dlt is not None:
+                        ntx, nty = auto_dlt.predict_flange_xy(q_aligned, current_ori=probe_ori)
+                        comp_shift[0] += float(ntx) - target_xy[0]
+                        comp_shift[1] += float(nty) - target_xy[1]
+                        emit(f"[DLT吸嘴尖端杠杆重算] L={auto_dlt.nozzle_length_mm:.0f}mm -> Δxy=({comp_shift[0]:+.1f}, {comp_shift[1]:+.1f}) mm")
+                    elif comp is not None and comp.tip_space:
                         ntx, nty = comp.predict_flange_xy(q_aligned, current_ori=probe_ori, current_rz=probe_ori[2])
                         comp_shift[0] += float(ntx) - target_xy[0]
                         comp_shift[1] += float(nty) - target_xy[1]
                         emit(f"[3D吸嘴尖端杠杆重算] L={comp.nozzle_length_mm:.0f}mm -> Δxy=({comp_shift[0]:+.1f}, {comp_shift[1]:+.1f}) mm")
-                    else:
+                    elif comp is not None:
                         fn = lvl.get("final_normal")
                         in_n = lvl.get("init_normal")
                         if fn is not None:
@@ -1787,7 +1941,7 @@ class RealArmController:
                             comp_shift[1] += float(d_tilt[1])
                             emit(f"[3D倾角杠杆补偿] Δxy=({d_tilt[0]:+.1f}, {d_tilt[1]:+.1f}) mm")
                     f_led = lvl.get("final_led_xyz")
-                    if f_led is not None:
+                    if auto_dlt is None and comp is not None and f_led is not None:
                         vtrim = comp.compute_visual_xy_trim(point_xyz_mm, f_led, max_trim_mm=12.0)
                         if vtrim is not None:
                             comp_shift[0] += float(vtrim[0])

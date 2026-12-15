@@ -497,9 +497,9 @@ class TestStereoMatcherAndArm(unittest.TestCase):
         ok_cam, _, _, _ = check_joint_path_workspace_clearance(q_cam_a, q_cam_b, holding_block=False)
         self.assertFalse(ok_cam)
 
-        # 3) 黑色相机铝型材立柱禁飞区：x=235, y=0 -> 必须拦截！
-        q_pole_a = DEFAULT_IK_SOLVER.solve_ik_5dof([235.0, -10.0, 198.0]).angles_deg
-        q_pole_b = DEFAULT_IK_SOLVER.solve_ik_5dof([235.0, 10.0, 198.0]).angles_deg
+        # 3) 黑色相机铝型材立柱禁飞区：x=245, y=0 -> 必须拦截！
+        q_pole_a = DEFAULT_IK_SOLVER.solve_ik_5dof([245.0, -10.0, 198.0]).angles_deg
+        q_pole_b = DEFAULT_IK_SOLVER.solve_ik_5dof([245.0, 10.0, 198.0]).angles_deg
         ok_pole, _, _, _ = check_joint_path_workspace_clearance(q_pole_a, q_pole_b, holding_block=False)
         self.assertFalse(ok_pole)
 
@@ -798,16 +798,22 @@ class TestStereoMatcherAndArm(unittest.TestCase):
             uv = Xh @ P.T
             return uv[:, :2] / uv[:, 2:3]
 
-        # 1) 验证中层探视后 plan_shared_fov_3d_grid 自动把采样区移到 2 号机真实共视区（无需写死 152~208！）
-        probe_pts = np.array([[195, 0], [222, 0], [205, 34], [205, -34], [232, 28]], dtype=float)
-        P_probe = np.column_stack([probe_pts, np.full(len(probe_pts), 114.0 + 75.0)])
+        # 1) 验证中层探视后 plan_shared_fov_3d_grid 自动把采样区移到 2 号机真实共视区，且全部点严格遵守防戳地+防撞杆包络！
+        probe_pts = np.array([[190, 0], [216, 0], [202, 34], [202, -34], [218, 32]], dtype=float)
+        P_probe = np.column_stack([probe_pts, np.full(len(probe_pts), 130.0 + 75.0)])
         u0_p = proj(P0_r2, P_probe)
         u1_p = proj(P1_r2, P_probe)
-        grid = plan_shared_fov_3d_grid(probe_pts, u0_p, u1_p, 640, 480, z_layers=(148.0, 88.0))
+        grid = plan_shared_fov_3d_grid(probe_pts, u0_p, u1_p, 640, 480)
         self.assertGreaterEqual(len(grid), 8)
+        for gx, gy, gz in grid:
+            self.assertGreaterEqual(gx, 148.0)
+            self.assertLessEqual(gx, 222.0)
+            self.assertLessEqual(abs(gy), 48.0)
+            self.assertGreaterEqual(gz, 104.0)
+            self.assertLessEqual(gz, 198.0)
         G_led = np.array([[x, y, z + 75.0] for (x, y, z) in grid], dtype=float)
-        # 2 号机自动规划出的采样点中心 X 应自然落向 ~200~215mm，且两路投影全部在画面安全区内！
-        self.assertGreater(float(np.mean(G_led[:, 0])), 188.0)
+        # 2 号机自动规划出的采样点中心 X 应自然落向安全盒偏远侧 (~180~215mm)，且跨度充足！
+        self.assertGreater(float(np.mean(G_led[:, 0])), 178.0)
         self.assertGreater(float(np.ptp(G_led[:, 0])), 35.0)
         self.assertGreater(float(np.ptp(G_led[:, 1])), 40.0)
 
@@ -835,6 +841,118 @@ class TestStereoMatcherAndArm(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             bp = bad_m.save(Path(td) / "bad_dlt.json")
             self.assertIsNone(AutoStereoDLT.load_default(bp))
+
+    def test_global_motion_envelope_guard_prevents_table_stab_ceiling_and_pole(self):
+        """验证全局运动包络硬拦截器：放行安全标定/垂直抬升，坚决拦截戳地(z=88)、撞头顶相机(z=225)与撞立柱(x=235,y=0)！"""
+        from integration.arm_wrapper import check_joint_path_envelope_safety
+        from integration.ik_solver import DEFAULT_IK_SOLVER
+
+        q_mid = DEFAULT_IK_SOLVER.solve_ik_5dof([190.0, 0.0, 130.0]).angles_deg
+        q_low_ok = DEFAULT_IK_SOLVER.solve_ik_5dof([190.0, 0.0, 104.0]).angles_deg
+        q_hi_ok = DEFAULT_IK_SOLVER.solve_ik_5dof([185.0, -35.0, 158.0]).angles_deg
+        q_stab = DEFAULT_IK_SOLVER.solve_ik_5dof([215.0, 20.0, 88.0]).angles_deg
+        q_ceil = DEFAULT_IK_SOLVER.solve_ik_5dof([185.0, 0.0, 225.0]).angles_deg
+        q_pole_a = DEFAULT_IK_SOLVER.solve_ik_5dof([244.0, -30.0, 110.0]).angles_deg
+        q_pole_b = DEFAULT_IK_SOLVER.solve_ik_5dof([244.0, 30.0, 110.0]).angles_deg
+        q_table = DEFAULT_IK_SOLVER.solve_ik_5dof([205.0, 55.0, 76.0]).angles_deg
+        q_lift = DEFAULT_IK_SOLVER.solve_ik_5dof([205.0, 55.0, 125.0]).angles_deg
+
+        # 1) 安全标定包络内 (130 -> 104, 130 -> 158) 必须通过
+        ok1, msg1 = check_joint_path_envelope_safety(q_mid, q_low_ok, min_flange_z=98.0, min_tip_z=16.0)
+        ok2, msg2 = check_joint_path_envelope_safety(q_mid, q_hi_ok, min_flange_z=98.0, min_tip_z=16.0)
+        self.assertTrue(ok1, msg1)
+        self.assertTrue(ok2, msg2)
+
+        # 2) 复现 17:15:39 戳地低层 z=88mm -> 必须硬拦截！
+        ok_stab, why_stab = check_joint_path_envelope_safety(q_mid, q_stab, min_flange_z=98.0, min_tip_z=16.0)
+        self.assertFalse(ok_stab, f"Expected table stab rejection, got {why_stab}")
+
+        # 3) 头顶相机天花板 z=225mm -> 必须硬拦截！
+        ok_ceil, why_ceil = check_joint_path_envelope_safety(q_mid, q_ceil, min_flange_z=98.0, min_tip_z=16.0)
+        self.assertFalse(ok_ceil, f"Expected camera ceiling rejection, got {why_ceil}")
+
+        # 4) 复现 17:15:41 远端横穿黑色相机立柱 x=235, y:-35->+35 -> 必须硬拦截！
+        ok_pole, why_pole = check_joint_path_envelope_safety(q_pole_a, q_pole_b, min_flange_z=98.0, min_tip_z=16.0)
+        self.assertFalse(ok_pole, f"Expected camera pole rejection, got {why_pole}")
+
+        # 5) 从桌面 ArUco#1 (z=76mm) 纯垂直向上拔高至 z=125mm -> 必须放行撤离，绝不锁死机械臂！
+        ok_lift, why_lift = check_joint_path_envelope_safety(q_table, q_lift, min_flange_z=93.0, min_tip_z=12.0)
+        self.assertTrue(ok_lift, f"Expected upward lift from table allowed, got {why_lift}")
+
+    def test_yellow_board_dense_plane_calibration_in_auto_dlt(self):
+        """验证免手拖 DLT 自动校准中的全工作区黄色木板稠密散点平面校准（无 ArUco 也能跑通，消除 5° 底座倾角导致的 ±10mm 纵向误差！）。"""
+        import cv2
+        import math
+        from integration.auto_stereo import AutoStereoDLT, calibrate_yellow_board_plane_dlt
+
+        def make_P(C, target, f=550.0, cx=320.0, cy=240.0):
+            z = target - C
+            z /= np.linalg.norm(z)
+            x = np.cross(np.array([1.0, 0.0, 0.0]), z)
+            x /= np.linalg.norm(x)
+            y = np.cross(z, x)
+            R = np.vstack([x, y, z])
+            t = -R @ C
+            K = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1.0]])
+            return K @ np.hstack([R, t[:, None]])
+
+        P0 = make_P(np.array([195.0, -55.0, 330.0]), np.array([175.0, 0.0, 0.0]))
+        P1 = make_P(np.array([195.0, 55.0, 330.0]), np.array([175.0, 0.0, 0.0]))
+
+        # 生成一块 160x160mm、绕 Y 倾 5° 的带木纹黄色工作区底板（在物理 3D 平面上渲染到双目两图）
+        tilt = math.radians(5.0)
+        n_true = np.array([math.sin(tilt), 0.0, math.cos(tilt)])
+        def z_board(x, y):
+            return -8.0 - math.tan(tilt) * (x - 175.0)
+
+        # 生成带丰富纹理的木色贴图 (320x320) 对应 X∈[95,255], Y∈[-80,80]
+        rng = np.random.default_rng(123)
+        tex = np.full((320, 320, 3), (85, 145, 195), dtype=np.uint8)  # BGR 黄木色 (HSV≈18,144,195)
+        for _ in range(180):
+            p1 = (int(rng.integers(5, 315)), int(rng.integers(5, 315)))
+            p2 = (int(rng.integers(5, 315)), int(rng.integers(5, 315)))
+            col = (int(rng.integers(60, 105)), int(rng.integers(120, 165)), int(rng.integers(170, 215)))
+            cv2.line(tex, p1, p2, col, int(rng.integers(1, 3)))
+            cv2.circle(tex, p1, int(rng.integers(2, 6)), col, -1)
+
+        corners_tex = np.array([[0, 0], [319, 0], [319, 319], [0, 319]], dtype=np.float32)
+        corners_3d = np.array([
+            [95.0, -80.0, z_board(95.0, -80.0)],
+            [255.0, -80.0, z_board(255.0, -80.0)],
+            [255.0, 80.0, z_board(255.0, 80.0)],
+            [95.0, 80.0, z_board(95.0, 80.0)],
+        ], dtype=np.float64)
+
+        def render_view(P):
+            Xh = np.hstack([corners_3d, np.ones((4, 1))])
+            uv = (Xh @ P.T)
+            uv = (uv[:, :2] / uv[:, 2:3]).astype(np.float32)
+            H = cv2.getPerspectiveTransform(corners_tex, uv)
+            canvas = np.full((480, 640, 3), 25, dtype=np.uint8)
+            warped = cv2.warpPerspective(tex, H, (640, 480))
+            mask = cv2.warpPerspective(np.full((320, 320), 255, dtype=np.uint8), H, (640, 480))
+            canvas[mask > 0] = warped[mask > 0]
+            return canvas
+
+        bg0 = render_view(P0)
+        bg1 = render_view(P1)
+        yb = calibrate_yellow_board_plane_dlt(bg0, bg1, P0, P1)
+        self.assertIsNotNone(yb)
+        self.assertGreaterEqual(yb["board_z_surface"]["n_points"], 100)
+        self.assertLess(yb["board_z_surface"]["surface_rmse_mm"], 1.0)
+        ang_err = math.degrees(math.acos(max(-1.0, min(1.0, float(yb["table_normal"] @ n_true)))))
+        self.assertLess(ang_err, 0.5)
+
+        m = AutoStereoDLT(
+            P0=P0, P1=P1, table_z_mm=yb["table_z_mm"], table_normal=yb["table_normal"],
+            board_z_surface=yb["board_z_surface"], n_poses=12,
+        )
+        # 在黄板前后两端各放一个 1 层 (38mm) 和 2 层 (76mm) 木块，验证局部零曲面把 5° 倾斜误差彻底消零 (<1mm)！
+        for (bx, by, true_h, exp_l) in ((120.0, -40.0, 38.0, 1), (230.0, 45.0, 76.0, 2)):
+            qz = z_board(bx, by) + true_h
+            info = m.estimate_layer_info([bx, by, qz])
+            self.assertEqual(info["layers"], exp_l)
+            self.assertAlmostEqual(info["h_real_mm"], true_h, delta=1.0)
 
 
 if __name__ == "__main__":

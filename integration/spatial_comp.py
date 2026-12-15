@@ -478,12 +478,30 @@ class SpatialCompensationModel:
             P_now = np.asarray(pts_now_list, dtype=np.float64)
             P_ref = np.asarray(pts_ref_list, dtype=np.float64)
             ctr_shift = float(np.linalg.norm(np.mean(P_now, axis=0) - np.mean(P_ref, axis=0)))
+            # 若各码中心本身 XY 几乎未动（<1.8mm）且水平转角 <0.8°，说明相机根本没被撞偏，直接 0 纠偏防角点 Z 噪声注入！
+            fit2_chk = self._fit_kabsch_2d_xy(P_now, P_ref)
+            if fit2_chk is not None:
+                _, _, yaw_chk, _ = fit2_chk
+                ctr_xy_diffs = [
+                    float(np.linalg.norm(np.asarray(cur_map[m]["center"][:2]) - np.asarray(ref_map[m]["center"][:2])))
+                    for m in matched_ids
+                ]
+                if max(ctr_xy_diffs) < 1.8 and abs(yaw_chk) < 0.8:
+                    return q_in, None, {"mode": "no_bump", "matched_ids": matched_ids, "rot_deg": round(yaw_chk, 2)}
+
             if len(matched_ids) >= 2:
-                # 双码大基线 (160mm)：全 3D Kabsch 刚体变换（同时消除偏航 + 俯仰 + 3D 平移，残差 < 0.5mm）
+                # 双码大基线：仅当 3D Kabsch 残差极低 (<=1.2mm) 且绕对角线滚转/俯仰 <=5° 时才启用全 3D 旋转，
+                # 严防双码共线导致 4mm 角点 Z 噪声被放大成 15° 假翻滚、把二层物块平推 18mm！
                 fit = self._fit_kabsch_3d(P_now, P_ref)
                 if fit is not None:
                     R, t, rot_deg, rmse_mm = fit
-                    if rmse_mm <= 8.0 and rot_deg <= float(max_rot_deg) and ctr_shift <= float(max_drift_mm):
+                    tilt_out_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(R[2, 2])))))
+                    if (
+                        rmse_mm <= 1.2
+                        and tilt_out_deg <= 5.0
+                        and rot_deg <= float(max_rot_deg)
+                        and ctr_shift <= float(max_drift_mm)
+                    ):
                         q_rest = (R @ np.asarray(q_in, dtype=np.float64) + t).tolist()
                         dq_eff = [q_in[i] - float(q_rest[i]) for i in range(3)]
                         meta = {
@@ -495,25 +513,23 @@ class SpatialCompensationModel:
                             "shift_mm": round(ctr_shift, 2),
                         }
                         return [float(v) for v in q_rest], dq_eff, meta
-            else:
-                # 单码 (18mm)：严格仅做 2D-XY 水平偏航 + 3D 平移（彻底杜绝 1mm Z 噪声被放大成 ±13mm 假摇摆！）
-                fit2 = self._fit_kabsch_2d_xy(P_now, P_ref)
-                if fit2 is not None:
-                    R2, t2, yaw_deg, rmse_xy = fit2
-                    if rmse_xy <= 1.2 and yaw_deg <= float(max_rot_deg) and ctr_shift <= float(max_drift_mm):
-                        q_xy_rest = (R2 @ np.asarray(q_in[:2], dtype=np.float64) + t2).tolist()
-                        dz_ctr = float(np.mean(P_now[:, 2]) - np.mean(P_ref[:, 2]))
-                        q_rest = [float(q_xy_rest[0]), float(q_xy_rest[1]), float(q_in[2] - dz_ctr)]
-                        dq_eff = [q_in[i] - q_rest[i] for i in range(3)]
-                        meta = {
-                            "mode": f"yaw2d_trans3d(1码/{len(pts_now_list)}点)",
-                            "matched_ids": matched_ids,
-                            "n_points": len(pts_now_list),
-                            "rot_deg": round(yaw_deg, 2),
-                            "rmse_mm": round(rmse_xy, 2),
-                            "shift_mm": round(ctr_shift, 2),
-                        }
-                        return q_rest, dq_eff, meta
+            # 兜底/默认：用全部匹配点做 2D-XY 水平偏航 + 3D 平移（100% 免疫角点 Z 噪声，160mm 基线偏航极稳！）
+            if fit2_chk is not None:
+                R2, t2, yaw_deg, rmse_xy = fit2_chk
+                if rmse_xy <= 2.5 and yaw_deg <= float(max_rot_deg) and ctr_shift <= float(max_drift_mm):
+                    q_xy_rest = (R2 @ np.asarray(q_in[:2], dtype=np.float64) + t2).tolist()
+                    dz_ctr = float(np.mean(P_now[:, 2]) - np.mean(P_ref[:, 2]))
+                    q_rest = [float(q_xy_rest[0]), float(q_xy_rest[1]), float(q_in[2] - dz_ctr)]
+                    dq_eff = [q_in[i] - q_rest[i] for i in range(3)]
+                    meta = {
+                        "mode": f"yaw2d_trans3d({len(matched_ids)}码/{len(pts_now_list)}点)",
+                        "matched_ids": matched_ids,
+                        "n_points": len(pts_now_list),
+                        "rot_deg": round(yaw_deg, 2),
+                        "rmse_mm": round(rmse_xy, 2),
+                        "shift_mm": round(ctr_shift, 2),
+                    }
+                    return q_rest, dq_eff, meta
 
         # 回退：纯 3D 平移纠偏（用 ArUco#1 中心）
         anchor = self.get_aruco1_anchor_q()
@@ -1990,14 +2006,14 @@ class SpatialCalibGUI:
                 mc = arm._open()
                 cur_c = mc.get_coords()
                 if isinstance(cur_c, (list, tuple)) and len(cur_c) == 6 and cur_c[0] != -1 and float(cur_c[2]) < 195.0:
-                    arm._safe_move_to(mc, [float(cur_c[0]), float(cur_c[1]), 205.0], cur_c[3:6], 18)
+                    arm._safe_move_to(mc, [float(cur_c[0]), float(cur_c[1]), 202.0], cur_c[3:6], 18)
 
                 collected: list[dict[str, Any]] = []
                 last_ori = list(base_ori)
                 for idx, (name, px, py) in enumerate(sweep_pts, 1):
                     self._post(self._log, f"[5点扫描 {idx}/5] 飞往 {name} ({px:.0f}, {py:.0f}, z={z_sweep:.0f}mm)...")
                     if idx == 1:
-                        m_hi = arm._safe_move_to(mc, [px, py, 205.0], last_ori, 18)
+                        m_hi = arm._safe_move_to(mc, [px, py, 202.0], last_ori, 18)
                         if m_hi is not None:
                             last_ori[2] = float(m_hi[5])
                     moved = arm._safe_move_to(mc, [px, py, z_sweep], last_ori, 16)
@@ -2221,7 +2237,7 @@ class SpatialCalibGUI:
                     q_a1,
                     label="ArUco#1",
                     start_z=145.0,
-                    floor_z=68.0,
+                    floor_z=74.0,
                     suck_hold_s=2.5,
                     anchor_aruco1_q=q_a1,
                     log_cb=lambda m: self._post(self._log, m),

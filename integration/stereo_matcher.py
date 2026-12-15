@@ -316,7 +316,7 @@ def match_stereo_candidates(
         c0 = by_id0[res0["target_id"]]
         c1 = by_id1[res1["target_id"]]
         xyz, gap, ang, in_ws, p0, p1, _ = _eval_pair(
-            c0, c1, model0, model1, frame_size0, frame_size1, stereo_cfg
+            c0, c1, model0, model1, frame_size0, frame_size1, stereo_cfg, auto_stereo=auto_stereo
         )
         fail_reason = "out_of_workspace" if (in_ws is False) else "stereo_mismatch"
         return StereoMatchResult(
