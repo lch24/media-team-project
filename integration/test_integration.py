@@ -467,6 +467,31 @@ class TestStereoMatcherAndArm(unittest.TestCase):
         self.assertEqual(meta0["mode"], "cached_fallback")
         self.assertEqual(p_out0["roi"], p_out2["roi"])
 
+    def test_adaptive_workspace_roi_single_aruco_cyclic_corner_order(self):
+        import cv2
+        from integration.pipeline import adapt_profile_roi
+        from vision.blocks import load_profile
+
+        base = load_profile("cam0", path=Path(__file__).resolve().parents[1] / "main/profiles.json")
+        w, h = 640, 480
+        dummy = np.zeros((h, w, 3), dtype=np.uint8)
+        # 模拟仅有 ArUco#2 可见，且检测角点的起始角编号与参考错开 1 个（90° 循环错位）
+        M = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), -8.0, 1.0)
+        M[0, 2] += 18.0
+        M[1, 2] += 10.0
+
+        def warp_norm(pts_norm):
+            pts_px = np.asarray(pts_norm, dtype=np.float64) * np.array([w - 1.0, h - 1.0])
+            return (pts_px @ M[:, :2].T) + M[:, 2]
+
+        det2_corners = np.roll(warp_norm(base["ref_aruco"]["2"]), 1, axis=0)
+        p_out, meta = adapt_profile_roi(dummy, base, detected_aruco={2: {"id": 2, "corners": det2_corners}})
+        self.assertEqual(meta["mode"], "1-aruco")
+        self.assertAlmostEqual(meta["rot_deg"], 8.0, delta=0.3)
+        exp_roi = np.clip(warp_norm(base["roi"]) / np.array([w - 1.0, h - 1.0]), 0.005, 0.995)
+        got_roi = np.asarray(p_out["roi"], dtype=np.float64)
+        self.assertLess(float(np.max(np.abs(got_roi - exp_roi))), 0.01)
+
     def test_workspace_2layer_nofly_clearance_checker(self):
         from integration.arm_wrapper import (
             SAFE_CORRIDOR_LEFT_XYZ,
@@ -654,6 +679,103 @@ class TestStereoMatcherAndArm(unittest.TestCase):
         z_dh_stop = trace[-1]["z_meas"]
         self.assertGreaterEqual(z_dh_stop, 112.5, f"Bellows crushed too deep: {z_dh_stop}")
         self.assertLessEqual(z_dh_stop, 116.5, f"Stopped too early in mid-air: {z_dh_stop}")
+
+    def test_visual_depth_guided_descent_scales_with_stack_height(self):
+        """视觉深度辅助下降：视觉层高越高慢速区越早；快降段大步走，最终仍由轻触检测在真实叠块高度刹车。"""
+        from integration.arm_wrapper import RealArmController, plan_visual_descent
+        from integration.ik_solver import DEFAULT_IK_SOLVER, forward_kinematics
+
+        # 1) 规划：同样起点/底限，视觉预计触碰高度不同 -> 慢速区随物块高度自适应移动
+        p1 = plan_visual_descent(176.0, 100.0, 129.0, margin_mm=16.0, near_step_mm=1.5)
+        p2 = plan_visual_descent(176.0, 100.0, 155.0, margin_mm=16.0, near_step_mm=1.5)
+        self.assertTrue(p1["valid"])
+        self.assertAlmostEqual(p1["z_slow"], 145.0, delta=0.1)
+        self.assertAlmostEqual(p2["z_slow"], 171.0, delta=0.1)
+        self.assertLess(p2["far_steps"], p1["far_steps"])
+        self.assertGreater(p2["near_steps"], p1["near_steps"])
+        p0 = plan_visual_descent(176.0, 100.0, None)
+        self.assertFalse(p0["valid"])
+        self.assertEqual(p0["far_steps"], 0)
+
+        # 2) 模拟叠块顶面在 z=150mm，视觉 Q 噪声估计触碰 145mm：快降后轻触刹车在 150 附近
+        class FakeStackMC:
+            def __init__(self, z_block_top):
+                self.z_block_top = z_block_top
+                self.cur_angles = DEFAULT_IK_SOLVER.solve_ik_5dof([160.0, 0.0, 176.0]).angles_deg
+                self.cur_z_dh = 176.0
+
+            def get_angles(self):
+                return list(self.cur_angles)
+
+            def solve_inv_kinematics(self, target, seed):
+                s = DEFAULT_IK_SOLVER.solve_ik_5dof(target[:3], seed_angles=seed, prefer_continuous=True)
+                return list(s.angles_deg) if s is not None else [-1] * 6
+
+            def send_angles(self, angs, speed, _async=True):
+                z_cmd_dh = float(forward_kinematics(angs)[2, 3])
+                if z_cmd_dh >= self.z_block_top:
+                    self.cur_angles = list(angs)
+                    self.cur_z_dh = z_cmd_dh
+                else:
+                    comp = (self.z_block_top - z_cmd_dh) * 0.55
+                    z_real = self.z_block_top - comp
+                    s_real = DEFAULT_IK_SOLVER.solve_ik_5dof(
+                        [160.0, 0.0, z_real], seed_angles=self.cur_angles, prefer_continuous=True
+                    )
+                    if s_real is not None:
+                        self.cur_angles = list(s_real.angles_deg)
+                    self.cur_z_dh = z_real
+
+            def get_coords(self):
+                return [160.0, 0.0, round(self.cur_z_dh, 2), 179.0, 0.0, 127.0]
+
+            def get_error_information(self):
+                return 0
+
+        arm = RealArmController({})
+        mc = FakeStackMC(150.0)
+        contact, status, trace, _ = arm._descend_soft_touch(
+            mc, (160.0, 0.0), [179.0, 0.0, 127.0], 176.0, 100.0,
+            step_mm=1.5, speed=12, settle_s=0.0,
+            use_5dof_ik=True, force_5dof_ik=True,
+            visual_contact_z=145.0, visual_margin_mm=16.0,
+            far_settle_s=0.0, contact_z_ceiling=167.0,
+        )
+        self.assertIn(status, ("contact_soft_lag", "contact_soft_stall"))
+        z_dh_stop = trace[-1]["z_meas"]
+        self.assertGreaterEqual(z_dh_stop, 145.5)
+        self.assertLessEqual(z_dh_stop, 150.0, f"Stopped too early: {z_dh_stop}")
+        deltas = [round(trace[k]["z_cmd"] - trace[k + 1]["z_cmd"], 2) for k in range(len(trace) - 1)]
+        self.assertTrue(any(d >= 3.0 for d in deltas), f"expected far coarse steps, got {deltas[:10]}")
+
+        # 同条件不启用视觉辅助（全程 1.5mm 小步）应走明显更多步
+        mc_legacy = FakeStackMC(150.0)
+        contact_l, status_l, trace_l, _ = arm._descend_soft_touch(
+            mc_legacy, (160.0, 0.0), [179.0, 0.0, 127.0], 176.0, 100.0,
+            step_mm=1.5, speed=12, settle_s=0.0,
+            use_5dof_ik=True, force_5dof_ik=True,
+        )
+        self.assertIn(status_l, ("contact_soft_lag", "contact_soft_stall"))
+        self.assertLess(len(trace), len(trace_l) - 1, f"visual descent {len(trace)} vs legacy {len(trace_l)}")
+
+        # 3) 流式连续下降：每拍只下发微小目标增量（不再一步一停），同时在真实叠块高度轻触刹车
+        mc_smooth = FakeStackMC(150.0)
+        contact_s, status_s, trace_s, _ = arm._descend_soft_touch(
+            mc_smooth, (160.0, 0.0), [179.0, 0.0, 127.0], 176.0, 100.0,
+            step_mm=1.5, speed=12, settle_s=0.0,
+            use_5dof_ik=True, force_5dof_ik=True,
+            visual_contact_z=145.0, visual_margin_mm=16.0,
+            contact_z_ceiling=167.0,
+            smooth=True, smooth_tick_s=0.0,
+        )
+        self.assertIn(status_s, ("contact_soft_lag", "contact_soft_stall"))
+        z_stop_s = trace_s[-1]["z_meas"]
+        self.assertGreaterEqual(z_stop_s, 145.5)
+        self.assertLessEqual(z_stop_s, 150.0, f"smooth stop too early/deep: {z_stop_s}")
+        cmd_steps = [round(trace_s[k]["z_cmd"] - trace_s[k + 1]["z_cmd"], 3) for k in range(len(trace_s) - 1)]
+        self.assertTrue(cmd_steps, "expected streaming descent trace")
+        self.assertLessEqual(max(cmd_steps), 1.2, "per-tick target step should stay tiny")
+        self.assertLess(max(cmd_steps[-12:]), 0.4, "near-contact streaming step should be sub-0.4mm")
 
     def test_hands_free_auto_stereo_dlt_end_to_end(self):
         """端到端验证 100% 免手拖 3D 双目 DLT 标定：任意歪斜机位 + 亮灭差分抗绿块干扰 + 1/2层真实高度 + 底座歪斜补偿。"""

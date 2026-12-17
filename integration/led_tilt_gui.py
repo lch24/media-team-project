@@ -133,8 +133,17 @@ class LedTiltGUI:
 
         self.model0 = CameraModel.load(str(self.model0_path))
         self.model1 = CameraModel.load(str(self.model1_path))
-        self.c0_idx = int(cam0_override if cam0_override is not None else (self.model0.camera_index if self.model0.camera_index is not None else 0))
-        self.c1_idx = int(cam1_override if cam1_override is not None else (self.model1.camera_index if self.model1.camera_index is not None else 1))
+        from control.camera_select import resolve_camera_indices
+
+        self.c0_idx, self.c1_idx = resolve_camera_indices(
+            cam0_override,
+            cam1_override,
+            fallback=(
+                int(self.model0.camera_index if self.model0.camera_index is not None else 0),
+                int(self.model1.camera_index if self.model1.camera_index is not None else 1),
+            ),
+            log=print,
+        )
 
         # 参数变量
         self.cam0_var = tk.IntVar(value=self.c0_idx)

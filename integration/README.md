@@ -59,6 +59,9 @@ python -m integration.app --mode live
 
 ## 现场联调前只需和队友核对的 2 个配置项（在 `config.json` 中修改）
 
+> **相机自动选择**：Windows 下会按 DirectShow 设备名自动跳过笔记本内置摄像头（Integrated Camera）和虚拟摄像头（OBS Virtual Camera 等），选取两路外接 USB 相机；`config.json` 的 `camera.cam0_index/cam1_index` 默认是 `null`（自动）。需要手动指定时填下标，或启动时加 `--cam0 N --cam1 M`。
+
+
 1. `"views": ["A", "B"]`：如果现场 `cam0` 实际对应 `vision/blocks.json` 的 `B`，改成 `["B", "A"]`（或启动加 `--views B A`）。
 2. `"arm.place_pose"`：目前是占位坐标 `[150.0, 120.0, 140.0]`，去实验室与控制同学测一下放置箱子上方和放下的安全坐标填入即可。
 

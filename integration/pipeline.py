@@ -198,13 +198,42 @@ def adapt_profile_roi(
     used_ids = []
     for k_str, ref_corners in ref_ar.items():
         mid = int(k_str)
-        if mid in detected_aruco and isinstance(ref_corners, list) and len(ref_corners) == 4:
-            cur_c = np.asarray(detected_aruco[mid]["corners"], dtype=np.float64)
-            if cur_c.shape == (4, 2):
-                ref_px = np.asarray(ref_corners, dtype=np.float64) * np.array([w - 1.0, h - 1.0])
-                src_pts.append(ref_px)
-                dst_pts.append(cur_c)
-                used_ids.append(mid)
+        if mid not in detected_aruco or not isinstance(ref_corners, list) or len(ref_corners) != 4:
+            continue
+        cur_c = np.asarray(detected_aruco[mid]["corners"], dtype=np.float64)
+        if cur_c.shape != (4, 2):
+            continue
+        ref_px = np.asarray(ref_corners, dtype=np.float64) * np.array([w - 1.0, h - 1.0])
+
+        # ArUco 四角点的起始角编号可能随检测/保存方式不同而循环错位（90° 的整数倍）。
+        # 直接按索引配对会让单枚 ArUco 拟合出旋转 90° 的假 ROI，导致另一个视角只检测到
+        # 角落里的一个物块、CLIP 低分或三角化飞掉。这里枚举 4 种循环错位，选“相对参考
+        # 姿态旋转最小、且角点残差合理”的那一种。
+        det_c = cur_c - cur_c.mean(axis=0)
+        zd = det_c[:, 0] + 1j * det_c[:, 1]
+        side = float(np.mean(np.linalg.norm(np.diff(np.vstack([cur_c, cur_c[0]]), axis=0), axis=1)))
+        best = None
+        for shift in range(4):
+            cand_ref = np.roll(ref_px, shift, axis=0)
+            ref_c = cand_ref - cand_ref.mean(axis=0)
+            zr = ref_c[:, 0] + 1j * ref_c[:, 1]
+            denom = float(np.vdot(zr, zr).real)
+            if denom < 1e-6:
+                continue
+            a = np.vdot(zr, zd) / denom
+            angle = abs(math.degrees(math.atan2(a.imag, a.real)))
+            scale_i = abs(a)
+            residual = float(np.abs(a * zr - zd).mean())
+            if side > 1e-6 and residual > 0.30 * side:
+                continue
+            cost = angle + 30.0 * abs(scale_i - 1.0)
+            if best is None or cost < best[0]:
+                best = (cost, cand_ref)
+        if best is None:
+            continue
+        src_pts.append(best[1])
+        dst_pts.append(cur_c)
+        used_ids.append(mid)
 
     if not src_pts:
         out = dict(fallback_profile) if fallback_profile is not None else dict(base_profile)

@@ -678,15 +678,18 @@ class GraspDemoGUI:
 
         def worker():
             cam_cfg = self.cfg.get("camera", {})
-            c0_idx = (
-                self.cam0_override
-                if self.cam0_override is not None
-                else (cam_cfg.get("cam0_index") if cam_cfg.get("cam0_index") is not None else self.pipeline.model0.camera_index)
-            )
-            c1_idx = (
-                self.cam1_override
-                if self.cam1_override is not None
-                else (cam_cfg.get("cam1_index") if cam_cfg.get("cam1_index") is not None else self.pipeline.model1.camera_index)
+            from control.camera_select import resolve_camera_indices
+
+            c0_sel = self.cam0_override if self.cam0_override is not None else cam_cfg.get("cam0_index")
+            c1_sel = self.cam1_override if self.cam1_override is not None else cam_cfg.get("cam1_index")
+            c0_idx, c1_idx = resolve_camera_indices(
+                c0_sel,
+                c1_sel,
+                fallback=(
+                    int(self.pipeline.model0.camera_index or 0),
+                    int(self.pipeline.model1.camera_index or 1),
+                ),
+                log=lambda m: self._post(self._append_log, m),
             )
             w = int(cam_cfg.get("width", self.pipeline.model0.image_width))
             h = int(cam_cfg.get("height", self.pipeline.model0.image_height))
@@ -1300,11 +1303,23 @@ class GraspDemoGUI:
                             self.cap1.read()
 
             try:
+                from control.camera_select import resolve_camera_indices
+
+                cam_cfg = self.cfg.get("camera", {})
+                dlt_c0, dlt_c1 = resolve_camera_indices(
+                    self.cam0_override if self.cam0_override is not None else cam_cfg.get("cam0_index"),
+                    self.cam1_override if self.cam1_override is not None else cam_cfg.get("cam1_index"),
+                    fallback=(
+                        int(self.pipeline.model0.camera_index or 0),
+                        int(self.pipeline.model1.camera_index or 1),
+                    ),
+                    log=lambda m: self._post(self._append_log, m),
+                )
                 model = run_hands_free_auto_calibration(
                     self.pipeline.arm,
                     _grab,
-                    cam0_index=self.cam0_override if self.cam0_override is not None else 0,
-                    cam1_index=self.cam1_override if self.cam1_override is not None else 1,
+                    cam0_index=dlt_c0,
+                    cam1_index=dlt_c1,
                     set_res_fn=_set_res,
                     log_cb=lambda m: self._post(self._append_log, m),
                     progress_cb=lambda img, txt: (

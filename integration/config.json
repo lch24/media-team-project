@@ -17,8 +17,8 @@
     "bins": "control/data/bins.json"
   },
   "camera": {
-    "cam0_index": 0,
-    "cam1_index": 1,
+    "cam0_index": null,
+    "cam1_index": null,
     "width": 640,
     "height": 480,
     "backend": "auto",

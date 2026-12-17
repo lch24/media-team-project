@@ -1790,8 +1790,14 @@ def main() -> int:
 
     model0 = CameraModel.load(args.model0)
     model1 = CameraModel.load(args.model1)
-    c0_idx = args.cam0 if args.cam0 is not None else int(model0.camera_index or 0)
-    c1_idx = args.cam1 if args.cam1 is not None else int(model1.camera_index or 1)
+    from control.camera_select import resolve_camera_indices
+
+    c0_idx, c1_idx = resolve_camera_indices(
+        args.cam0,
+        args.cam1,
+        fallback=(int(model0.camera_index or 0), int(model1.camera_index or 1)),
+        log=print,
+    )
 
     if args.probe_mjpg:
         return probe_dual_mjpg(c0_idx, c1_idx)

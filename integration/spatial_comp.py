@@ -1233,8 +1233,14 @@ class SpatialCalibGUI:
 
         self.model0 = CameraModel.load(str(REPO_ROOT / "control/data/dual_cam0.json"))
         self.model1 = CameraModel.load(str(REPO_ROOT / "control/data/dual_cam1.json"))
-        self.c0_idx = int(cam0_idx if cam0_idx is not None else (self.model0.camera_index or 0))
-        self.c1_idx = int(cam1_idx if cam1_idx is not None else (self.model1.camera_index or 1))
+        from control.camera_select import resolve_camera_indices
+
+        self.c0_idx, self.c1_idx = resolve_camera_indices(
+            cam0_idx,
+            cam1_idx,
+            fallback=(int(self.model0.camera_index or 0), int(self.model1.camera_index or 1)),
+            log=print,
+        )
         self.cam0_var = tk.IntVar(value=self.c0_idx)
         self.cam1_var = tk.IntVar(value=self.c1_idx)
         self.target_var = tk.StringVar(value="(请先点 1. 拍图检测目标)")

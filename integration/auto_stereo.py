@@ -271,10 +271,14 @@ def fit_projection_matrix_robust(
     X_3d: np.ndarray,
     uv_2d: np.ndarray,
     *,
-    outlier_px: float = 2.8,
+    outlier_px: float = 3.5,
     n_ransac: int = 240,
 ) -> tuple[np.ndarray, np.ndarray, float]:
-    """真·RANSAC DLT + 非线性 Gauss-Newton 精修：即便有 160px 贴边废点也能 100% 剔除！"""
+    """真·RANSAC DLT + 非线性 Gauss-Newton 精修：即便有 160px 贴边废点也能 100% 剔除！
+
+    outlier_px=3.5：廉价 UVC 镜头在画面边缘有 2~3px 级桶形畸变，2.8px 会误杀这些正常点；
+    真正大偏差点（遮挡/贴边半截 LED 等 ≥5px）仍会被 RANSAC 剔除，且后面还有重投影/LOO 质量门禁。
+    """
     X = np.asarray(X_3d, dtype=np.float64)
     uv = np.asarray(uv_2d, dtype=np.float64)
     n = len(X)
@@ -1274,7 +1278,32 @@ def run_hands_free_auto_calibration(
                 f"共 {len(extra_poses)} 个安全甜区 3D 点（吸嘴距桌面 >=24mm，绝不戳地/撞杆）..."
             )
             for idx, (gx, gy, gz) in enumerate(extra_poses, 1):
-                _sample_pose(gx, gy, gz, f"[立体{idx:02d}/{len(extra_poses)}]")
+                tag_e = f"[立体{idx:02d}/{len(extra_poses)}]"
+                res_e = _sample_pose(gx, gy, gz, tag_e)
+                if res_e is None:
+                    # 某一路 LED 被机械臂自身遮挡或贴边 MISS 时，向共视区中心方向附近微移重试，
+                    # 避免少 1~2 个点就把 RANSAC 内点数压到门槛以下导致整次标定白跑。
+                    if probe_xy:
+                        cx_p = float(np.mean(np.asarray(probe_xy, dtype=np.float64)[:, 0]))
+                        cy_p = float(np.mean(np.asarray(probe_xy, dtype=np.float64)[:, 1]))
+                    else:
+                        cx_p, cy_p = 190.0, 0.0
+                    vx, vy = cx_p - gx, cy_p - gy
+                    vn = math.hypot(vx, vy) or 1.0
+                    ux, uy = vx / vn, vy / vn
+                    offsets = (
+                        (ux * 12.0, uy * 12.0),
+                        (ux * 12.0 - uy * 8.0, uy * 12.0 + ux * 8.0),
+                        (ux * 12.0 + uy * 8.0, uy * 12.0 - ux * 8.0),
+                        (ux * 16.0, uy * 16.0),
+                    )
+                    for ox, oy in offsets:
+                        tx = max(CALIB_X_MIN_MM, min(CALIB_X_MAX_MM, gx + ox))
+                        ty = max(-CALIB_Y_HALF_MM, min(CALIB_Y_HALF_MM, gy + oy))
+                        if math.hypot(tx - gx, ty - gy) < 4.0:
+                            continue
+                        if _sample_pose(tx, ty, gz, f"{tag_e}邻近补采") is not None:
+                            break
 
             try:
                 mc.set_color(0, 0, 0)
@@ -1411,9 +1440,12 @@ def run_hands_free_auto_calibration(
             f"物理尺度校验未通过：ArUco#1 实测边长={aruco1_side_mm:.2f}mm（理论 22.0mm，允许 19.5~24.5mm），"
             f"桌面Z={table_z_mm:.1f}mm 倾角={tilt_deg:.1f}°，已拒绝覆写旧标定！"
         )
-    if not (-45.0 <= float(table_z_mm) <= 22.0) or tilt_deg > 9.0:
+    # 桌面/底座倾角门禁：廉价镜头在低高度外推时会让拟合桌面倾角在 5°~10° 间漂移，
+    # 9° 上限过紧会在正常标定时误拒绝；物理上真正离谱的倾角（>15°）才拦截。
+    # 零秒垂直姿另有 5.5° 限幅保护（_table_normal_to_level_ori），不会把吸嘴掰歪。
+    if not (-45.0 <= float(table_z_mm) <= 22.0) or tilt_deg > 15.0:
         raise RuntimeError(
-            f"桌面物理几何异常：桌面Z={table_z_mm:.1f}mm（正常 -45~+22mm），倾角={tilt_deg:.1f}°（上限 9.0°），已拒绝覆写旧标定！"
+            f"桌面物理几何异常：桌面Z={table_z_mm:.1f}mm（正常 -45~+22mm），倾角={tilt_deg:.1f}°（上限 15.0°），已拒绝覆写旧标定！"
         )
 
     model = AutoStereoDLT(

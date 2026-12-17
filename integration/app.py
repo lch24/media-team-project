@@ -115,11 +115,18 @@ def run_offline(args: argparse.Namespace, pipeline: GraspPipeline, out_dir: Path
 
 def run_live(args: argparse.Namespace, pipeline: GraspPipeline, out_dir: Path) -> int:
     cam_cfg = pipeline.cfg.get("camera", {})
-    cam0_idx = args.cam0 if args.cam0 is not None else (
-        cam_cfg.get("cam0_index") if cam_cfg.get("cam0_index") is not None else pipeline.model0.camera_index
-    )
-    cam1_idx = args.cam1 if args.cam1 is not None else (
-        cam_cfg.get("cam1_index") if cam_cfg.get("cam1_index") is not None else pipeline.model1.camera_index
+    from control.camera_select import resolve_camera_indices
+
+    cam0_sel = args.cam0 if args.cam0 is not None else cam_cfg.get("cam0_index")
+    cam1_sel = args.cam1 if args.cam1 is not None else cam_cfg.get("cam1_index")
+    cam0_idx, cam1_idx = resolve_camera_indices(
+        cam0_sel,
+        cam1_sel,
+        fallback=(
+            int(pipeline.model0.camera_index or 0),
+            int(pipeline.model1.camera_index or 1),
+        ),
+        log=print,
     )
     width = int(cam_cfg.get("width", pipeline.model0.image_width))
     height = int(cam_cfg.get("height", pipeline.model0.image_height))

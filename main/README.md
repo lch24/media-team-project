@@ -66,7 +66,7 @@ python main/run_pipeline.py
 | --- | --- |
 | `run_all.py` | 完整流程：前端 + 吸取 + 按 bin 位置投放 |
 | `run_pipeline.py` | 视觉前端：采集、分割、CLIP、显示、三角化、写交接文件 |
-| `config.json` | 相机编号、分辨率、profiles、CLIP 配置、射线间隔阈值、输出文件 |
+| `config.json` | 相机编号（`null` 表示自动选两路 USB 相机）、分辨率、profiles、CLIP 配置、射线间隔阈值、输出文件 |
 | `profiles.json` | 分割器为 cam0/cam1 在 640×480 下实测的 ROI 和方块边长比例 |
 | `clip_config.json` | CLIP 提示词/阈值配置，复制自 `clip_match/config.json`，最低分改为 0.235 |
 | `last_target.json` | 前端交接数据（运行时生成，不提交） |
@@ -114,6 +114,7 @@ CLIP 最低分 `min_score=0.235`（原 0.280）：640×480 裁剪图分数整体
 ## 注意
 
 - 两台相机用 **640×480**；1280×720 会把 UVC 卡黑。
+- **相机自动选择**：`camera_indices` 为 `null` 时会枚举 DirectShow 设备，自动跳过笔记本内置摄像头和虚拟摄像头，选取两路外接 USB 相机；若两路画面左右颠倒，把 `camera_indices` 改成实际下标（例如 `[2, 0]`）即可。
 - **相机或底座动过**后要重跑 `control/calibrate.py`；只动 bin 位置时重跑 `control/record_bins.py` 即可。
 - 启动停放位是 binD 上方；如果 binD 会被占用，机械臂只是悬停，不会碰到 bin 里的东西。
 - 终端输入由后台线程读取，OpenCV 窗口在主线程刷新，等待输入时窗口不会“未响应”。

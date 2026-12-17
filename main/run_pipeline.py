@@ -70,7 +70,12 @@ class App:
 
     # ---------- 采集与分割 ----------
     def open_cameras(self):
-        for index in self.cfg["camera_indices"]:
+        indices = self.cfg.get("camera_indices")
+        if not indices:
+            from camera_select import resolve_camera_indices
+            indices = resolve_camera_indices(fallback=(0, 1), log=print)
+        self.camera_indices = [int(index) for index in indices]
+        for index in self.camera_indices:
             cap = au.open_camera(int(index), self.width, self.height)
             if cap is None:
                 raise RuntimeError(f"无法打开相机 {index}")

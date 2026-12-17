@@ -124,14 +124,19 @@ def main():
     model1 = CameraModel.load(os.path.join(DATA_DIR, "dual_cam1.json"))
     width, height = int(model0.image_width), int(model0.image_height)
 
-    cap0 = au.open_camera(model0.camera_index, width, height)
-    cap1 = au.open_camera(model1.camera_index, width, height)
+    from camera_select import resolve_camera_indices
+    c0_idx, c1_idx = resolve_camera_indices(
+        fallback=(int(model0.camera_index or 0), int(model1.camera_index or 1)),
+        log=print,
+    )
+    cap0 = au.open_camera(c0_idx, width, height)
+    cap1 = au.open_camera(c1_idx, width, height)
     if cap0 is None or cap1 is None:
         print("[X] 打不开两台相机")
         return 2
     caps = [cap0, cap1]
-    wins = [f"cam0 (index {model0.camera_index})",
-            f"cam1 (index {model1.camera_index})"]
+    wins = [f"cam0 (index {c0_idx})",
+            f"cam1 (index {c1_idx})"]
     cv2.namedWindow(wins[0], cv2.WINDOW_AUTOSIZE)
     cv2.namedWindow(wins[1], cv2.WINDOW_AUTOSIZE)
     cv2.moveWindow(wins[0], 0, 0)

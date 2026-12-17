@@ -71,6 +71,67 @@ CAMERA_HEAD_CEILING_Z = 286.0
 CAMERA_POLE_X_MIN = 240.0
 CAMERA_POLE_Y_HALF = 32.0
 
+# ------------------------------------------------------------------ 视觉深度辅助的自适应下降
+# 实测：吸嘴轻触物块顶面时，法兰 z ≈ DLT 三角化物块顶面 Q.z + 85mm。
+# Q.z 是每个物块自身的 3D 深度（堆叠块会自然抬高），不把物块高度拟合成统一平面。
+# 视觉深度有 ±10mm 级噪声，因此只用来选“开始慢速轻触的高度”和“预计触碰上限”：
+# 预计触碰点上方 VISUAL_SLOW_MARGIN_MM 以外用大步快降，以内用小步软触，最终仍由力/滞后轻触刹车。
+VISUAL_CONTACT_OFFSET_MM = 85.0
+VISUAL_SLOW_MARGIN_MM = 16.0
+VISUAL_FAR_STEP_MM = 4.0
+VISUAL_FAR_SPEED = 16
+VISUAL_FAR_SETTLE_S = 0.18
+VISUAL_NEAR_SETTLE_S = 0.26
+VISUAL_SMOOTH_TICK_S = 0.05
+VISUAL_SMOOTH_FAR_V_MM_S = 22.0
+VISUAL_SMOOTH_NEAR_V_MM_S = 5.0
+
+
+def plan_visual_descent(
+    z_start: float,
+    z_floor: float,
+    visual_contact_z: Optional[float] = None,
+    *,
+    margin_mm: float = VISUAL_SLOW_MARGIN_MM,
+    near_step_mm: float = 1.5,
+    far_step_mm: float = VISUAL_FAR_STEP_MM,
+) -> dict[str, Any]:
+    """根据视觉深度估计的触碰高度规划下降分段。
+
+    - 预计触碰法兰 z ≈ Q.z + VISUAL_CONTACT_OFFSET_MM（随每个物块自身三角化深度变化，堆叠块自动抬高）；
+    - 在预计触碰点上方 margin_mm 之外用大步快速下降，接近后切入 near_step_mm 小步软触下压；
+    - 视觉不可用（visual_contact_z=None）时退化为全程小步软触。
+    """
+    z_start = float(z_start)
+    z_floor = float(z_floor)
+    valid = visual_contact_z is not None and math.isfinite(float(visual_contact_z))
+    if valid:
+        # 至少保留最后 3 个近距小步在慢速段内，防止视觉把触碰高度估得过低时快速冲下去
+        z_slow = max(
+            z_floor + 3.0 * float(near_step_mm),
+            min(z_start, float(visual_contact_z) + float(margin_mm)),
+        )
+    else:
+        z_slow = z_floor
+    far_dist = max(0.0, z_start - z_slow)
+    slow_dist = max(0.0, z_slow - z_floor) if valid else max(0.0, z_start - z_floor)
+    far_steps = int(math.ceil(far_dist / max(0.1, float(far_step_mm)) - 1e-9)) if (valid and far_dist > 1e-6) else 0
+    near_steps = int(math.ceil(slow_dist / max(0.1, float(near_step_mm)) - 1e-9)) if slow_dist > 1e-6 else 0
+    if valid:
+        z_contact_est = min(z_slow, max(z_floor, float(visual_contact_z)))
+        near_to_contact = int(math.ceil(max(0.0, z_slow - z_contact_est) / max(0.1, float(near_step_mm)) - 1e-9)) if z_slow > z_contact_est + 1e-6 else 0
+    else:
+        near_to_contact = near_steps
+    return {
+        "valid": bool(valid),
+        "visual_contact_z": round(float(visual_contact_z), 2) if valid else None,
+        "z_slow": round(z_slow, 2),
+        "far_steps": far_steps,
+        "near_steps": near_steps,
+        "near_to_contact": near_to_contact,
+        "est_steps": far_steps + near_to_contact,
+    }
+
 
 def check_joint_path_envelope_safety(
     q_start: Sequence[float],
@@ -852,10 +913,24 @@ class RealArmController:
         force_5dof_ik: bool = False,
         lock_world_hose_az_deg: Optional[float] = None,
         contact_z_ceiling: Optional[float] = None,
+        visual_contact_z: Optional[float] = None,
+        visual_margin_mm: float = VISUAL_SLOW_MARGIN_MM,
+        far_step_mm: float = VISUAL_FAR_STEP_MM,
+        far_speed: int = VISUAL_FAR_SPEED,
+        far_settle_s: float = VISUAL_FAR_SETTLE_S,
+        smooth: bool = False,
+        smooth_tick_s: float = VISUAL_SMOOTH_TICK_S,
+        smooth_far_v_mm_s: float = VISUAL_SMOOTH_FAR_V_MM_S,
+        smooth_near_v_mm_s: float = VISUAL_SMOOTH_NEAR_V_MM_S,
         log_cb=None,
     ) -> tuple[Optional[list[float]], str, list[dict[str, Any]], Optional[float]]:
         """关泵相对基线轻触下压：先测空中自重下垂基线 baseline_lag，相对基线突增即轻触刹车。
 
+        支持视觉深度辅助分段：给 visual_contact_z 时，在预计触碰点上方 visual_margin_mm 以外用
+        大步快降（far_step_mm/far_speed），进入预计触碰区后自动切回 step_mm/speed 小步轻触；
+        不依赖统一高度平面，每个物块/堆叠块按自身 Q.z 计算。
+        smooth=True 时改走流式连续下降（固定时间片下发微小 Z 增量，不再一步一停），
+        目标速度 smooth_far_v_mm_s / smooth_near_v_mm_s。
         支持 5-DOF 连续阻尼最小二乘逆解（放开吸盘冗余自转 rz 避开 J3=-150° 限位与单分支锁死）。
         返回 (contact_pose, status, z_trace, baseline_lag)。
         """
@@ -868,6 +943,22 @@ class RealArmController:
                     log_cb(text)
                 except Exception:
                     pass
+
+        if smooth:
+            return self._descend_smooth_touch(
+                mc, xy, ori, z_start, z_floor,
+                step_mm=step_mm, speed=speed, far_speed=far_speed,
+                rel_lag_thresh_mm=rel_lag_thresh_mm, stall_dz_mm=stall_dz_mm,
+                use_5dof_ik=use_5dof_ik, force_5dof_ik=force_5dof_ik,
+                lock_world_hose_az_deg=lock_world_hose_az_deg,
+                contact_z_ceiling=contact_z_ceiling,
+                visual_contact_z=visual_contact_z,
+                visual_margin_mm=visual_margin_mm,
+                tick_s=smooth_tick_s,
+                far_v_mm_s=smooth_far_v_mm_s,
+                near_v_mm_s=smooth_near_v_mm_s,
+                log_cb=emit,
+            )
 
         tool_z_axis = euler_xyz_deg_to_rot(ori)[:, 2]
         if float(tool_z_axis[2]) > 0.0:
@@ -884,16 +975,46 @@ class RealArmController:
         z_trace: list[dict[str, Any]] = []
         status = "floor_reached"
         contact_pose = None
-        n_steps = max(1, int(round((z_cmd - float(z_floor)) / float(step_mm))))
+        visual_ok = visual_contact_z is not None and math.isfinite(float(visual_contact_z))
+        if visual_ok:
+            z_slow_boundary = max(
+                float(z_floor) + 3.0 * float(step_mm),
+                min(float(z_start), float(visual_contact_z) + float(visual_margin_mm)),
+            )
+        else:
+            z_slow_boundary = float(z_floor)
         used_5dof_notice = False
         prev_used_5dof: Optional[bool] = None
+        far_started = False
+        i = 0
 
-        for i in range(1, n_steps + 1):
+        while z_cmd > float(z_floor) + 1e-6:
             if self._cancel_event.is_set():
                 status = "cancelled"
                 contact_pose = au.read_coords(mc)
                 break
-            z_cmd -= float(step_mm)
+            i += 1
+            remaining = z_cmd - float(z_floor)
+            in_far = visual_ok and z_cmd > z_slow_boundary + 1e-6
+            if in_far:
+                step_this = min(float(far_step_mm), z_cmd - z_slow_boundary)
+                if step_this < 0.6:
+                    # 离慢速区边界只剩一点余量：并成一步落下，避免多一次几乎不动的微步
+                    step_this = min(remaining, z_cmd - z_slow_boundary + float(step_mm))
+                speed_this = int(far_speed)
+                settle_this = float(far_settle_s)
+                if not far_started:
+                    far_started = True
+                    emit(
+                        f"  [快速下降段] z={z_cmd:.1f}->{max(z_slow_boundary, float(z_floor)):.1f}mm "
+                        f"(步长{far_step_mm:.1f}mm/速度{far_speed})，之后转慢速轻触"
+                    )
+            else:
+                step_this = float(step_mm)
+                speed_this = int(speed)
+                settle_this = float(settle_s)
+            step_this = max(0.05, min(step_this, remaining))
+            z_cmd -= step_this
             ang = au.read_angles(mc)
             if ang is None:
                 status = "read_fail"
@@ -924,8 +1045,8 @@ class RealArmController:
                 contact_pose = au.read_coords(mc)
                 emit(f"  [Z步{i:02d}] z_cmd={z_cmd:.1f} IK无解或关节超限，停止下压")
                 break
-            mc.send_angles(ik_f, int(speed), _async=True)
-            time.sleep(float(settle_s))
+            mc.send_angles(ik_f, int(speed_this), _async=True)
+            time.sleep(float(settle_this))
 
             c = au.read_coords(mc)
             err = mc.get_error_information()
@@ -943,7 +1064,7 @@ class RealArmController:
                     z_meas = float(forward_kinematics(ang_after)[2, 3])
             # 若中途刚从固件 IK 切换到 5-DOF，重置空中参考高度避免单步跳变
             if prev_used_5dof is not None and used_5dof_step != prev_used_5dof:
-                last_z = z_meas + float(step_mm)
+                last_z = z_meas + float(step_this)
                 free_lags.clear()
                 baseline_lag = None
             prev_used_5dof = used_5dof_step
@@ -1004,11 +1125,11 @@ class RealArmController:
             #   3) 必须连续 2 步同时满足：相对基线抬升 >= 2.0mm 且近 2 步实际总下移 <= 1.9mm（相比指令 3.0mm 明显受阻，
             #      绝不在全速下落 1.5~2.3mm/步的半空中误触发！）。
             in_contact_zone = (contact_z_ceiling is None) or (float(z_meas) <= float(contact_z_ceiling))
-            max_2step_drop_for_contact = max(1.9, 1.28 * float(step_mm))
+            max_2step_drop_for_contact = max(1.9, 1.28 * float(step_this))
             if not in_contact_zone:
                 rel_lag_hits = 0
                 stall_hits = 0
-            elif i in (2, 3):
+            elif i in (2, 3) and not in_far:
                 if dz < float(stall_dz_mm) and lag >= 0.7 and len(free_lags) < 2:
                     stall_hits += 1
                     if stall_hits >= 2:
@@ -1038,6 +1159,262 @@ class RealArmController:
                     stall_hits = 0
 
             last_z = z_meas
+
+        if contact_pose is None:
+            contact_pose = au.read_coords(mc)
+        return contact_pose, status, z_trace, baseline_lag
+
+    def _descend_smooth_touch(
+        self,
+        mc,
+        xy: Sequence[float],
+        ori: Sequence[float],
+        z_start: float,
+        z_floor: float,
+        *,
+        step_mm: float = 1.5,
+        speed: int = 10,
+        far_speed: int = VISUAL_FAR_SPEED,
+        rel_lag_thresh_mm: float = 2.0,
+        stall_dz_mm: float = 0.35,
+        use_5dof_ik: bool = True,
+        force_5dof_ik: bool = False,
+        lock_world_hose_az_deg: Optional[float] = None,
+        contact_z_ceiling: Optional[float] = None,
+        visual_contact_z: Optional[float] = None,
+        visual_margin_mm: float = VISUAL_SLOW_MARGIN_MM,
+        tick_s: float = VISUAL_SMOOTH_TICK_S,
+        far_v_mm_s: float = VISUAL_SMOOTH_FAR_V_MM_S,
+        near_v_mm_s: float = VISUAL_SMOOTH_NEAR_V_MM_S,
+        log_cb=None,
+    ) -> tuple[Optional[list[float]], str, list[dict[str, Any]], Optional[float]]:
+        """流式连续下降：按固定节拍连续下发微小 Z 增量，机械臂连续跟随而不是一步一停。
+
+        每拍只做「读一次坐标 + 发一次角度」；视觉预计触碰点上方用 far_v_mm_s 快降，
+        进入慢速区后自动降到 near_v_mm_s，接触时仍用实际 z 相对指令 z 的滞后/停滞判据刹车。
+        tick_s<=0 时使用虚拟节拍（不回真实 sleep，供离线单元测试）。
+        """
+        import arm_util as au
+
+        def emit(text: str) -> None:
+            if callable(log_cb):
+                try:
+                    log_cb(text)
+                except Exception:
+                    pass
+
+        tool_z_axis = euler_xyz_deg_to_rot(ori)[:, 2]
+        if float(tool_z_axis[2]) > 0.0:
+            tool_z_axis = -tool_z_axis
+
+        z_floor = max(SAFE_TABLE_PROBE_FLOOR_Z_MIN, float(z_floor))
+        z_cmd = float(z_start)
+        visual_ok = visual_contact_z is not None and math.isfinite(float(visual_contact_z))
+        if visual_ok:
+            z_slow_boundary = max(
+                float(z_floor) + 3.0 * float(step_mm),
+                min(float(z_start), float(visual_contact_z) + float(visual_margin_mm)),
+            )
+        else:
+            z_slow_boundary = float(z_floor)
+
+        z_trace: list[dict[str, Any]] = []
+        status = "floor_reached"
+        contact_pose = None
+        free_lags: list[float] = []
+        baseline_lag: Optional[float] = None
+        rel_lag_hits = 0
+        stall_hits = 0
+        used_5dof_notice = False
+        far_started = False
+        was_far = False
+
+        c = au.read_coords(mc)
+        if c is None:
+            return None, "read_fail", z_trace, None
+        last_z_meas = float(c[2])
+        z_meas_hist: list[float] = [last_z_meas]
+        z_cmd_hist: list[float] = [z_cmd]
+        ang_seed = au.read_angles(mc)
+        if ang_seed is None:
+            return c, "read_fail", z_trace, None
+
+        virtual = float(tick_s) <= 0.0
+        dt_tick = 0.05 if virtual else float(tick_s)
+        last_tick_time = time.perf_counter()
+        i = 0
+
+        while z_cmd > float(z_floor) + 1e-6:
+            if self._cancel_event.is_set():
+                status = "cancelled"
+                contact_pose = au.read_coords(mc)
+                break
+            i += 1
+            now = time.perf_counter()
+            if virtual or i == 1:
+                dt = dt_tick
+            else:
+                dt = max(0.02, min(0.15, now - last_tick_time))
+            last_tick_time = now
+
+            in_far = visual_ok and z_cmd > z_slow_boundary + 1e-6
+            if was_far and not in_far:
+                # 从快速段进入慢速段：清空快降时的滞后基线，按慢速段重新学习，接触判定更灵敏
+                free_lags.clear()
+                baseline_lag = None
+                rel_lag_hits = 0
+                stall_hits = 0
+            was_far = in_far
+            v_mm_s = float(far_v_mm_s if in_far else near_v_mm_s)
+            speed_this = int(far_speed if in_far else speed)
+            z_cmd_prev = z_cmd
+            z_next = z_cmd - v_mm_s * dt
+            if in_far and z_next < z_slow_boundary:
+                z_next = z_slow_boundary
+            z_next = max(float(z_floor), z_next)
+            if z_next >= z_cmd - 1e-4:
+                z_next = max(float(z_floor), z_cmd - 0.02)
+            z_cmd = z_next
+
+            if not far_started and in_far:
+                far_started = True
+                emit(
+                    f"  [连续快降段] z={z_cmd_prev:.1f}->{z_slow_boundary:.1f}mm "
+                    f"({far_v_mm_s:.0f}mm/s 连续下发)，之后以 {near_v_mm_s:.0f}mm/s 慢速轻触"
+                )
+
+            ik_f: Optional[list[float]] = None
+            used_5dof_step = False
+            if not force_5dof_ik:
+                ik = mc.solve_inv_kinematics(
+                    [float(xy[0]), float(xy[1]), z_cmd] + [float(v) for v in ori], ang_seed
+                )
+                if _angles_within_limits(ik) and abs(float(ik[2])) <= 148.5:
+                    ik_f = [float(v) for v in ik]
+            if ik_f is None and use_5dof_ik:
+                sol5 = DEFAULT_IK_SOLVER.solve_ik_5dof(
+                    [float(xy[0]), float(xy[1]), z_cmd],
+                    tool_z_axis=tool_z_axis,
+                    seed_angles=ang_seed,
+                    prefer_continuous=True,
+                    lock_world_hose_az_deg=lock_world_hose_az_deg,
+                    min_margin_deg=0.5,
+                )
+                if sol5 is not None:
+                    ik_f = [float(v) for v in sol5.angles_deg]
+                    used_5dof_step = True
+                    if not used_5dof_notice:
+                        emit(
+                            f"  [5-DOF连续跟踪] z={z_cmd:.1f} 启用零空间避限位逆解"
+                            f"（J3={ik_f[2]:.1f}°, 最小余量={sol5.min_margin_deg:.1f}°）"
+                        )
+                        used_5dof_notice = True
+            if ik_f is None:
+                status = "no_ik_or_limit"
+                contact_pose = au.read_coords(mc)
+                emit(f"  [连续下降{i:03d}] z_cmd={z_cmd:.1f} IK无解或关节超限，停止下压")
+                break
+
+            mc.send_angles(ik_f, speed_this, _async=True)
+            ang_seed = ik_f
+            if not virtual:
+                time.sleep(dt_tick)
+
+            c = au.read_coords(mc)
+            err = mc.get_error_information()
+            if c is None:
+                status = "read_fail"
+                break
+            z_meas = float(c[2])
+            step_drift = max(au.ang_diff(c[3 + j], ori[j]) for j in range(2))
+            lag = z_meas - z_cmd
+            dz_cmd = z_cmd_prev - z_cmd
+            dz_meas = last_z_meas - z_meas
+
+            # 只有实际确实按指令跟着往下走（≥72% 指令位移）时才更新空中滞后基线；
+            # 接触后软硅胶/物块会显著减速（<55% 指令位移），不会把接触滞后学进基线。
+            if i >= 2 and dz_meas >= 0.72 * max(0.05, dz_cmd):
+                free_lags.append(lag)
+                if len(free_lags) > 8:
+                    free_lags.pop(0)
+            if free_lags:
+                baseline_lag = float(statistics.median(free_lags))
+            elif baseline_lag is None:
+                baseline_lag = lag
+            rel_lag = lag - float(baseline_lag)
+
+            two_cmd_drop = (z_cmd_hist[-2] - z_cmd) if len(z_cmd_hist) >= 2 else dz_cmd
+            two_meas_drop = (z_meas_hist[-2] - z_meas) if len(z_meas_hist) >= 2 else dz_meas
+            z_cmd_hist.append(z_cmd)
+            z_meas_hist.append(z_meas)
+
+            rec = {
+                "step": i,
+                "z_cmd": round(z_cmd, 2),
+                "x": round(c[0], 2),
+                "y": round(c[1], 2),
+                "z_act": round(c[2], 2),
+                "z_meas": round(z_meas, 2),
+                "lag_mm": round(lag, 2),
+                "baseline_lag_mm": round(float(baseline_lag), 2),
+                "rel_lag_mm": round(rel_lag, 2),
+                "dz_down_mm": round(dz_meas, 2),
+                "dz_cmd_mm": round(dz_cmd, 2),
+                "drift_deg": round(step_drift, 2),
+                "err": int(err) if isinstance(err, int) else err,
+            }
+            z_trace.append(rec)
+
+            if i % 5 == 0 or rel_lag >= 1.2 or err not in (0, None):
+                emit(
+                    f"  [连续下降{i:03d}] 目标z={z_cmd:.1f} 实际z={c[2]:.1f} "
+                    f"(滞后={lag:+.1f}/基线={baseline_lag:+.1f}, 本周期下移={dz_meas:+.2f}mm, err={err})"
+                )
+
+            if err in (1, 2, 3, 4, 5, 6, 16, 17, 18, 19, 32, 33):
+                status = f"blocked_error({err})"
+                contact_pose = c
+                break
+            if step_drift > 12.0:
+                status = "blocked_drift"
+                contact_pose = c
+                break
+
+            in_contact_zone = (contact_z_ceiling is None) or (float(z_meas) <= float(contact_z_ceiling))
+            # 每拍只走一点点：接触阈值随本拍指令步长自适应（慢速段更灵敏）
+            lag_thresh = max(0.8, min(float(rel_lag_thresh_mm), 1.8 * max(dz_cmd, 0.1) + 0.4))
+            if not in_contact_zone or i < 3:
+                rel_lag_hits = 0
+                stall_hits = 0
+            else:
+                real_pushback = (
+                    lag >= 0.7
+                    and two_cmd_drop > 0.05
+                    and two_meas_drop <= max(0.15, 0.55 * two_cmd_drop)
+                )
+                if rel_lag >= lag_thresh and real_pushback:
+                    rel_lag_hits += 1
+                    if rel_lag_hits >= 2:
+                        status = "contact_soft_lag"
+                        contact_pose = c
+                        break
+                else:
+                    rel_lag_hits = 0
+
+                if (
+                    dz_meas < max(0.08, 0.30 * max(dz_cmd, 0.05))
+                    and lag >= 0.7
+                    and rel_lag >= max(0.7, 0.7 * lag_thresh)
+                ):
+                    stall_hits += 1
+                    if stall_hits >= 2:
+                        status = "contact_soft_stall"
+                        contact_pose = c
+                        break
+                else:
+                    stall_hits = 0
+
+            last_z_meas = z_meas
 
         if contact_pose is None:
             contact_pose = au.read_coords(mc)
@@ -1262,6 +1639,21 @@ class RealArmController:
     ) -> ArmActionResult:
         import arm_util as au
 
+        # 视觉深度辅助：Q.z 是当前物块自身三角化深度（堆叠块自然抬高），不拟合统一高度平面
+        visual_margin_mm = float(self.cfg.get("visual_slow_margin_mm", VISUAL_SLOW_MARGIN_MM))
+        z_obj_real: Optional[float] = None
+        visual_contact_z: Optional[float] = None
+        if bz_info is not None and "table_z_mm" in bz_info:
+            try:
+                z_obj_real = float(bz_info["table_z_mm"]) + float(bz_info["h_real_mm"])
+                h_real_mm = float(bz_info["h_real_mm"])
+                if -12.0 <= h_real_mm <= 130.0:
+                    visual_contact_z = z_obj_real + float(
+                        self.cfg.get("visual_contact_offset_mm", VISUAL_CONTACT_OFFSET_MM)
+                    )
+            except Exception:
+                z_obj_real, visual_contact_z = None, None
+
         mc = self._open()
         holding = False
         pick_xy = None
@@ -1287,10 +1679,13 @@ class RealArmController:
             if float(pref_tz[2]) > 0.0:
                 pref_tz = -pref_tz
             z_plan_target = 140.0 if (bz_info is not None and float(bz_info.get("h_real_mm", 0.0)) >= 62.0) else 112.0
+            z_hover_plan = 168.0
+            if visual_contact_z is not None:
+                z_hover_plan = max(168.0, min(192.0, visual_contact_z + visual_margin_mm + 2.0))
             traj_plan = DEFAULT_IK_SOLVER.plan_vertical_pick_trajectory(
                 [tip_x, tip_y],
                 z_high=202.0,
-                z_hover=168.0,
+                z_hover=z_hover_plan,
                 z_target=z_plan_target,
                 z_floor=floor_z,
                 step_mm=2.0,
@@ -1394,6 +1789,11 @@ class RealArmController:
 
                 # 2. 快下到安全预接触高度（默认 176，对抗远角 -8mm 自重下垂，确保实际高度 >= 166mm 远离两层叠块顶面 154mm！）
                 fast_z = min(fast_z_cfg, az - 10.0) if az > fast_z_cfg + 10.0 else az
+                if visual_contact_z is not None:
+                    # 堆叠物块较高时自动抬高快下终点，保证快速下降段始终停在预计触碰点上方
+                    z_fast_safe = visual_contact_z + visual_margin_mm + 2.0
+                    if fast_z < z_fast_safe:
+                        fast_z = min(az, z_fast_safe)
                 if abs(az - fast_z) > 2.0:
                     moved_fz = self._safe_move_to(mc, [target_xy[0], target_xy[1], fast_z], ori, 16)
                     if moved_fz is None:
@@ -1524,6 +1924,22 @@ class RealArmController:
                 elif isinstance(lvl, dict):
                     steps.append(f"visual_level_skip({lvl.get('message', '-')})")
 
+            if visual_contact_z is not None:
+                plan_preview = plan_visual_descent(
+                    aligned[2], floor_z, visual_contact_z,
+                    margin_mm=visual_margin_mm, near_step_mm=1.5,
+                )
+                far_travel = max(0.0, float(aligned[2]) - float(plan_preview["z_slow"]))
+                near_target = max(float(floor_z), float(visual_contact_z))
+                near_travel = max(0.0, float(plan_preview["z_slow"]) - near_target)
+                emit(
+                    f"[视觉深度辅助下降] 物块顶面 z≈{z_obj_real:.1f}mm"
+                    f"（相对木板高 {float(bz_info['h_real_mm']):.1f}mm，{bz_info.get('layers')}层）"
+                    f" -> 预计触碰法兰 z≈{visual_contact_z:.1f}mm；"
+                    f"z≈{plan_preview['z_slow']:.1f}mm 以上连续快降({far_travel / VISUAL_SMOOTH_FAR_V_MM_S:.1f}s)，"
+                    f"以下连续慢速轻触({near_travel / VISUAL_SMOOTH_NEAR_V_MM_S:.1f}s到预计触碰)"
+                )
+
             in_led_sweet_spot = (168.0 <= float(target_xy[0]) <= 208.0) and (-36.0 <= float(target_xy[1]) <= 26.0)
             z_trace_used: list[dict[str, Any]] = []
             if callable(visual_level_cb) and (not using_tilt_fallback):
@@ -1544,9 +1960,13 @@ class RealArmController:
                     emit(f"[两段安全探高] 从 z={aligned[2]:.1f}mm 轻触探测至 143mm（遇双层叠块立刻轻触刹车，无叠块再于 143mm 视觉调平）...")
                     c1, st1, zt1, bl1 = self._descend_soft_touch(
                         mc, (descend_cmd_xy[0], descend_cmd_xy[1]), pick_ori, aligned[2], 143.0,
-                        step_mm=1.5, speed=12, settle_s=0.35, rel_lag_thresh_mm=2.0,
+                        step_mm=1.5, speed=12, settle_s=VISUAL_NEAR_SETTLE_S, rel_lag_thresh_mm=2.0,
                         use_5dof_ik=True, force_5dof_ik=using_5dof_plan,
-                        lock_world_hose_az_deg=hose_lock_az, log_cb=emit,
+                        lock_world_hose_az_deg=hose_lock_az,
+                        visual_contact_z=visual_contact_z,
+                        visual_margin_mm=visual_margin_mm,
+                        smooth=True,
+                        log_cb=emit,
                     )
                     if st1 != "floor_reached":
                         contact, status, base_lag, z_trace_used = c1, st1, bl1, zt1
@@ -1560,20 +1980,28 @@ class RealArmController:
                 else:
                     _apply_visual_level_at_current()
 
-            # 当免手拖 3D 双目 DLT 生效时，实测触碰高度 = Z_real + 85mm（如 ArUco -9.9 -> 75.1, 1层 +29 -> 114, 2层 +68 -> 153），
-            # 设触碰有效上限 = Z_real + 88mm（紧贴真触碰上方仅留 +3~6mm 裕量），彻底封堵半空误触发！
+            # 视觉 Z 深度有 ±10mm 级噪声：触碰有效上限 = 预计触碰法兰 + (视觉余量 + 6mm)，
+            # 既封堵半空误触发，又不会因 Q.z 偏低几毫米把真实叠块接触误拦掉；
+            # 叠块高度越高，上限随该物块自身 Q.z 自动抬升（最高 174mm），不再只认同一层高度。
+            visual_slack_mm = max(16.0, visual_margin_mm + 6.0)
             dlt_contact_ceiling = None
-            if bz_info is not None and "table_z_mm" in bz_info:
-                z_obj_real = float(bz_info["table_z_mm"]) + float(bz_info["h_real_mm"])
-                dlt_contact_ceiling = max(122.0, min(168.0, z_obj_real + 88.0))
+            allowed_max_contact_z = float(self.cfg.get("max_contact_z", 164.0))
+            if z_obj_real is not None:
+                est_contact_z = (visual_contact_z if visual_contact_z is not None
+                                 else (z_obj_real + VISUAL_CONTACT_OFFSET_MM))
+                dlt_contact_ceiling = max(122.0, min(174.0, est_contact_z + visual_slack_mm))
+                allowed_max_contact_z = max(allowed_max_contact_z, min(174.0, est_contact_z + visual_slack_mm))
 
             if need_stage2_descend:
                 contact, status, z_trace_used, base_lag = self._descend_soft_touch(
                     mc, (descend_cmd_xy[0], descend_cmd_xy[1]), pick_ori, aligned[2], floor_z,
-                    step_mm=1.5, speed=12, settle_s=0.35, rel_lag_thresh_mm=2.0,
+                    step_mm=1.5, speed=12, settle_s=VISUAL_NEAR_SETTLE_S, rel_lag_thresh_mm=2.0,
                     use_5dof_ik=True, force_5dof_ik=using_5dof_plan,
                     lock_world_hose_az_deg=hose_lock_az,
                     contact_z_ceiling=dlt_contact_ceiling,
+                    visual_contact_z=visual_contact_z,
+                    visual_margin_mm=visual_margin_mm,
+                    smooth=True,
                     log_cb=emit,
                 )
             steps.append(f"soft_touch({status},z={contact[2]:.1f})" if contact is not None else f"soft_touch({status})")
@@ -1604,9 +2032,9 @@ class RealArmController:
                 )
             # 严禁在半空因关节限位/姿态漂移/IK无解误开泵空吸：
             #   - 任何 blocked_*（含 blocked_error / blocked_drift）或 no_ik_or_limit 一律禁止开泵！
-            #   - 只要是真实物理轻触 contact_soft_lag / contact_soft_stall 且 z <= 164mm，单层(112~122)与两层叠块(141~156)均放行开泵
-            #     （不再用远右边缘存在比例压缩的 h_real 去误拦真实的两层叠块轻触！）。
-            max_contact_z = float(self.cfg.get("max_contact_z", 164.0))
+            #   - 只要是真实物理轻触 contact_soft_lag / contact_soft_stall 且高度不超过按视觉深度
+            #     自适应放宽的上限（单层 ~164mm，叠块自动抬升到最高 174mm）即可开泵。
+            max_contact_z = allowed_max_contact_z
             if status.startswith("blocked_") or status == "no_ik_or_limit" or float(contact[2]) > max_contact_z:
                 au.set_pump(mc, False)
                 try:

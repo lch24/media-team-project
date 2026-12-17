@@ -642,8 +642,13 @@ def tool_calibration(args):
     ori = flange[3:6]
     print("人工对准法兰:", [round(v, 2) for v in flange])
 
-    cap0 = au.open_camera(model0.camera_index, width, height)
-    cap1 = au.open_camera(model1.camera_index, width, height)
+    from camera_select import resolve_camera_indices
+    c0_idx, c1_idx = resolve_camera_indices(
+        fallback=(int(model0.camera_index or 0), int(model1.camera_index or 1)),
+        log=print,
+    )
+    cap0 = au.open_camera(c0_idx, width, height)
+    cap1 = au.open_camera(c1_idx, width, height)
     if cap0 is None or cap1 is None:
         print("[X] 打不开相机")
         return 2
@@ -823,8 +828,8 @@ def main():
         description="联合标定：先人工对准 ArUco，再自动宽范围采点，最后综合")
     parser.add_argument("--port", default=find_arm_port() or "COM6")
     parser.add_argument("--baud", type=int, default=115200)
-    parser.add_argument("--cam0", type=int, default=0)
-    parser.add_argument("--cam1", type=int, default=1)
+    parser.add_argument("--cam0", type=int, default=None)
+    parser.add_argument("--cam1", type=int, default=None)
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
     parser.add_argument("--span", type=float, default=20.0)
@@ -837,6 +842,10 @@ def main():
     parser.add_argument("--min-area", type=int, default=None)
     parser.add_argument("--ori-tol", type=float, default=5.0)
     args = parser.parse_args()
+
+    from camera_select import resolve_camera_indices
+    args.cam0, args.cam1 = resolve_camera_indices(
+        args.cam0, args.cam1, fallback=(0, 1), log=print)
 
     min_area = (args.min_area if args.min_area is not None
                 else scaled_min_area(args.width, args.height))

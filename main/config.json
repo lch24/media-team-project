@@ -1,5 +1,5 @@
 {
-  "camera_indices": [0, 1],
+  "camera_indices": null,
   "width": 640,
   "height": 480,
   "profiles": "profiles.json",
